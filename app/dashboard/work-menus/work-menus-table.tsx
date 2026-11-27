@@ -27,6 +27,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { formatYen } from "@/lib/format";
+import { workMenuSellPrice } from "@/lib/work-menus/pricing";
 import type { WorkItemCategory, WorkMenuItem } from "@/lib/types";
 import type { WorkMenuUsage } from "@/lib/work-menus/usage";
 import {
@@ -422,10 +423,8 @@ function SortableWorkMenuRow({
     zIndex: isDragging ? 10 : undefined,
   };
   const deleted = r.deleted_at !== null;
-  const total =
-    r.default_labor_cost > 0 || r.default_parts_cost > 0
-      ? r.default_labor_cost + r.default_parts_cost
-      : r.default_unit_price;
+  // 売値は共有ヘルパーに集約（金額表の書き出しと同一の式）。
+  const total = workMenuSellPrice(r);
 
   return (
     <tbody
