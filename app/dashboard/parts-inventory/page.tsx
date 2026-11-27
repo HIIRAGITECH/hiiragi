@@ -8,6 +8,7 @@ import type {
   PartsInventoryVariant,
 } from "@/lib/types";
 import PartsInventoryTable from "./parts-inventory-table";
+import PriceSheetExport from "./price-sheet-export";
 
 export const metadata: Metadata = {
   title: "部品在庫 | HIIRAGI",
@@ -79,6 +80,16 @@ export default async function PartsInventoryPage(props: {
   // バケットは非公開なので都度署名する。画像が無い部品はキーが無く、表側でプレースホルダー表示になる。
   const thumbnailByPart = await loadPrimaryImageUrls(user!.id);
 
+  // 金額表書き出しボタンの出し分け用に Google 連携状態を取得（トークンの有無のみ）。
+  const { data: integrationRow } = await supabase
+    .from("google_integrations")
+    .select("refresh_token")
+    .eq("user_id", user!.id)
+    .is("deleted_at", null)
+    .maybeSingle();
+  const googleConnected = !!(integrationRow as { refresh_token: string | null } | null)
+    ?.refresh_token;
+
   return (
     <>
       <div className="wos-pagehead">
@@ -112,6 +123,10 @@ export default async function PartsInventoryPage(props: {
           </p>
         </div>
       )}
+
+      <div className="px-4 sm:px-8 pt-4">
+        <PriceSheetExport googleConnected={googleConnected} />
+      </div>
 
       <PartsInventoryTable
         rows={rows}

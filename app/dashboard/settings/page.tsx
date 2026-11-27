@@ -4,6 +4,7 @@ import { getShopInfo } from "@/lib/shop";
 import DeleteButton from "@/lib/components/delete-button";
 import SettingsForm from "./settings-form";
 import { disconnectGoogleIntegration } from "./actions";
+import PriceSheetExport from "@/app/dashboard/parts-inventory/price-sheet-export";
 
 export const metadata: Metadata = {
   title: "店舗設定 | HIIRAGI",
@@ -120,6 +121,10 @@ export default async function SettingsPage({
                     </a>
                   </div>
                 )}
+
+                <div className="border-t border-[var(--color-line)] pt-3">
+                  <PriceSheetExport googleConnected={googleConnected} />
+                </div>
 
                 <div className="border-t border-[var(--color-line)] pt-3">
                   <DeleteButton

@@ -2,6 +2,7 @@
 
 import { useRef, useState } from "react";
 import type { PartsInventoryVariant } from "@/lib/types";
+import { markupRateToPercent, variantBusinessPrice } from "@/lib/parts/pricing";
 
 type Slot = {
   // フィールド名を一意化するためのキー。既存は variant.id、新規は new_<n>。
@@ -184,17 +185,12 @@ export function PriceMarkupGroup({
   namePrefix?: string;
 }) {
   // 初期 % 表示: 0.95 → "95"、95.5 のような小数 % も許容するため 1 桁まで保持。
-  const initialPct =
-    initialMarkupRate != null && Number.isFinite(initialMarkupRate)
-      ? String(Math.round(initialMarkupRate * 1000) / 10)
-      : "";
+  // 金額表の書き出しと同じ共有ヘルパーを使う（表示値を一致させるため）。
+  const initialPctNum = markupRateToPercent(initialMarkupRate);
+  const initialPct = initialPctNum != null ? String(initialPctNum) : "";
   // 初期 業販価格: 定価 × 掛け率 を整数丸めで表示。どちらか欠ければ空。
-  const initialBulk =
-    initialListPrice != null &&
-    initialMarkupRate != null &&
-    Number.isFinite(initialListPrice * initialMarkupRate)
-      ? String(Math.round(initialListPrice * initialMarkupRate))
-      : "";
+  const initialBulkNum = variantBusinessPrice(initialListPrice, initialMarkupRate);
+  const initialBulk = initialBulkNum != null ? String(initialBulkNum) : "";
 
   const [listPrice, setListPrice] = useState<string>(
     initialListPrice != null ? String(initialListPrice) : "",
