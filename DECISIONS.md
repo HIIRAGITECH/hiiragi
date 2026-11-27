@@ -32,7 +32,8 @@
 
 ## 1. 現状スナップショット（常に最新を保つ）
 
-最終更新: 2026-09-12（**部品在庫の貼り付け入庫**・prod DB適用済み／実機未検証＝仕入先の納品書のタブ区切り表（品番/品名/数量/単価/希望小売価格）を貼り付けて一括入庫する機能。`external_code`＝仕入れ品番で照合し、1件=既存/0件=新規/2件以上=候補選択。確認画面を「手を動かす順」にグループ分け（①要選択②新規③原価変更あり④原価変更なし・各件数バッジ）。**更新は原価(cost_price)と在庫数(stock_quantity)のみ・定価(list_price)/掛率(markup_rate)には一切書き込まない**。入庫は加算のみで既存の在庫RPCは無改修。確定は新規RPC `commit_paste_stock_in`（SECURITY INVOKER・1トランザクション）。二重投入は納品書番号で警告（非ブロック）。新設 `parts_stock_in_batches`＋`stock_movements.batch_id`（nullable追加）。詳細は§4 2026-09-12）
+最終更新: 2026-11-28（**金額表/部品マスターの Google スプレッドシート書き出し（第1段）**・**本番反映／実機未検証**・コードのみ・DB無改修＝部品マスター・作業メニューの金額表と、基準日の決算在庫を、ユーザー自身の Google ドライブのスプレッドシートへ**ボタンで書き出す（アプリ→シート一方向）**。正はアプリ・シートは見る/決算用で双方向自動同期は不採用。既存 Google 連携を再利用し **`drive.file` スコープのまま・追加なし・再同意不要**／**GCP で Sheets API 有効化済み**。アプリが作ったシートのみ操作し、**Drive appProperties の目印 `hiiragi_kind=price_sheet`** で特定（DB変更なし）。説明/部品/作業メニュー＝毎回まるごと書き直し（警告のみ保護）・ユーザー追加タブには触れない／在庫_YYYY-MM-DD＝基準日選択で新規作成・上書きなし（`stock_movements` の in/out/adjust 合計で再構成・評価額は追跡部品のみ×現在原価）。**業務テーブルは RLS 通常クライアントで読むだけ・新コードに DB 書き込み/RPC 無し・`refresh_token` はブラウザに渡さず boolean のみ**。掛率/業販価格は `lib/parts/pricing.ts`、メニュー売値は `lib/work-menus/pricing.ts` に集約し既存画面も利用（式は同一）。残＝本番実機確認／第2段＝シート編集→「アプリに反映」→差分確認→一括確定RPC（`commit_paste_stock_in` 流儀）。詳細は§4 2026-11-28）
+※前回 2026-09-12（**部品在庫の貼り付け入庫**・prod DB適用済み／実機未検証＝仕入先の納品書のタブ区切り表（品番/品名/数量/単価/希望小売価格）を貼り付けて一括入庫する機能。`external_code`＝仕入れ品番で照合し、1件=既存/0件=新規/2件以上=候補選択。確認画面を「手を動かす順」にグループ分け（①要選択②新規③原価変更あり④原価変更なし・各件数バッジ）。**更新は原価(cost_price)と在庫数(stock_quantity)のみ・定価(list_price)/掛率(markup_rate)には一切書き込まない**。入庫は加算のみで既存の在庫RPCは無改修。確定は新規RPC `commit_paste_stock_in`（SECURITY INVOKER・1トランザクション）。二重投入は納品書番号で警告（非ブロック）。新設 `parts_stock_in_batches`＋`stock_movements.batch_id`（nullable追加）。詳細は§4 2026-09-12）
 ※前回 2026-09-09（**部品在庫の商品画像**・prod DB適用済み／コード反映＝部品(親 `parts_inventory`)に画像を最大5枚・任意でぶら下げる `parts_inventory_images` を新設。二階(variants)には持たせない＝画像は物理部品の写真で売り方ごとに変わらないため。非公開バケット `part-images` に保存し表示は署名付きURL（EC公開時に原価と一緒に漏れる経路を作らないため／DBはパスのみ保持）。編集画面に画像欄（D&D並べ替え・個別削除・クライアント側で長辺1600pxに縮小）、一覧に代表画像のサムネイル列（画像なしはプレースホルダー）。5枚上限はDB側でも担保（CHECK＋トリガ、`pg_advisory_xact_lock` を使い **在庫RPCが触る `parts_inventory` の行ロックは取らない**）。**在庫RPC・`parts_inventory` の既存カラムは無改修。** ⚠️ **実機動作は未検証**（デプロイ後に本番で1周確認が必要）。**dev は Supabase 解約済みで事前検証不可**。詳細は§4 2026-09-09）
 ※前回 2026-07-23: **売上計上月**機能・dev/prod両方反映＝経営者判断で受注ごとに「何月分の売上とするか」を上書きできる `orders.sales_month`(date・月初1日・nullable) を新設。null は従来どおり invoiced_at の月で集計＝後方互換。受注詳細に「売上計上月」小セクション（請求済/入金済のみ・`<input type=month>` モーダル・別月なら「（変更あり）」）。集計は **/dashboard/sales と /dashboard(KPI) の2箇所**を `lib/sales/filter.ts` の `.or()` 2枝（sales_month優先・未設定は invoiced_at）に切替。**マイページ/PDFには無改修＝漏洩させない**（RPC/型/描画に足さない）。prodはSQL Editor手動適用・台帳登録済（既存14件は sales_month=null で無影響）。commit `459d8c3`。詳細は§4 2026-07-23）
 ※前回 2026-07-08: マイページの見積セクション折りたたみ・本番反映＝`invoice_status∈{請求済,入金済}` かつ `work_status=完了` のとき見積セクションをネイティブ `<details>` で折りたたみ「（参考）お見積り内容 ▼」に。**AND条件**で「請求済だが作業未完了」は従来通り展開。コードのみ・DB変更なし・commit `26ea874`。詳細は§4 2026-07-08
@@ -172,6 +173,34 @@
 ---
 
 ## 4. 意思決定ログ（なぜそう決めたか・追記型）
+
+### 2026-11-28 ── 金額表/部品マスターの Google スプレッドシート書き出し（第1段・アプリ→シート一方向・ボタン起動）・**本番反映／実機未検証**（コードのみ・DB無改修）
+
+> **並行チャット向け注記**：`app/dashboard/parts-inventory/variants-section.tsx` と `app/dashboard/work-menus/work-menus-table.tsx` の金額計算を共有ヘルパーに寄せる**軽微なリファクタ**を含む（式は一字一句同一）。部品在庫/作業メニューの**グリッドUI化**が別チャットで進行中のため、表示・レイアウトのリファクタはしていない。
+
+**方針（なぜ一方向か）**：正は**アプリ**。シートは「見る・決算に使う」ための書き出し先。**双方向の自動同期は不採用**。理由＝①打ち間違いが即本番に効く ②dev 環境が無く事前検証できない ③在庫数はアプリが自動で動かす（受注連動）ので人が触る前提にできない ④同時編集時にどちらを正とするか機械的に決められない。**第2段（シートで編集→「アプリに反映」→差分確認→一括確定RPC）は、第1段を実務で使ってから設計**する。確定は `commit_paste_stock_in` と同じ流儀（`auth.uid()` 入口チェック＋行ごと `FOR UPDATE`＋jsonb 配列）を踏襲予定。
+
+**仕組み（認証・スコープ）**：既存の Google 連携（`lib/google/drive.ts` の `getAuthorizedClient()`）をそのまま再利用。**OAuth スコープは `drive.file` のまま＝追加なし・既存連携テナントの再同意不要**。`drive.file` でも「アプリが作成したファイル」は Sheets API で読み書きできるため、本機能は**アプリが作ったスプレッドシートのみ**を操作する。**GCP で Google Sheets API を有効化済み（2026-11-28）**。Sheets は googleapis 同梱の `google.sheets('v4')`。
+
+**シート特定（DB変更なし）**：作成時に Drive の `appProperties` に目印 `hiiragi_kind=price_sheet` を付与し、毎回 `files.list` でその目印・ゴミ箱でないスプレッドシートを検索。0件→マイドライブ直下に「HIIRAGI 金額表」を**共有なし**で新規作成（既定タブを「説明」に流用）／2件以上→最終更新が新しいものを使い画面に注意表示。**ユーザーが名前変更・フォルダ移動しても目印で発見**できる。シート特定のための列は DB に増やしていない。
+
+**タブ構成**：
+- 「説明」「部品」「作業メニュー」＝**毎回まるごと書き直し**（`values.clear`→書き込み）。見出し行固定・金額は数値型＋桁区切り・隠し列は右端に非表示・**全面「警告のみ」保護**（手で直せるが「アプリが上書きします」と警告）。**ユーザーが足したタブには一切触れない**。
+- 【部品】1行＝有効な売り方(variant)1件。売り方0件の有効部品も1行（売り方列は空）。削除済みは除外。並び＝カテゴリ→部品 display_order→売り方 display_order。隠し列に部品ID/売り方ID/各更新日時（第2段の差分・衝突検知の種）。旧列 `internal_code`/`sale_price` は出さない。
+- 【作業メニュー】有効メニューのみ。売値/原価/粗利/掛率(%)/税区分(課税・車検非課税)/紐づく部品名。
+- 「在庫_YYYY-MM-DD」＝**基準日を選んで新規作成**・同名は `_2`/`_3`・**既存の在庫タブは上書きしない**（保護なし＝手書きOK）。基準日の在庫数＝`stock_movements` の `in/out/adjust` の符号付き `quantity` を `created_at ≤ 基準時刻(その日 23:59:59 JST)` で合計して再構成（**`adjust` は差分記録であることをコードで確認済み**＝合計方式で正しい。1000件ごとページング）。評価額＝在庫数×**現在**の原価、**追跡する部品のみ**（追跡しない部品は空欄＝参考値）。最下部に「評価額合計（追跡する部品のみ）」。
+
+**起動**：**ボタンのみ**（部品在庫一覧＝貼り付け入庫の導線の並び＋設定のGoogle連携欄）。Google 未連携なら設定への案内リンクを出す。**定期実行は無し**（`vercel.json`/cron/`pg_cron` いずれも基盤ゼロのため、入れるなら別途新設が必要）。
+
+**安全**：業務テーブル（parts/variants/work_menu/stock_movements/categories）は **RLS 有効の通常クライアントで読むだけ**（`getUser()` 由来の user_id・service_role は業務テーブルに使わない）。**新コードに Supabase の insert/update/delete/rpc は無し**（grep 確認済み）。`refresh_token` はブラウザに渡さず、**連携済みか否かの boolean のみ**をクライアントへ渡す。作成シートは**共有なし**で、受注写真フォルダ（anyone-reader 共有あり）とは別物。
+
+**リファクタ（画面と値を一致させるため）**：掛率%・業販価格は `lib/parts/pricing.ts`（`markupRateToPercent`＝`Math.round(rate*1000)/10`、`variantBusinessPrice`＝`Math.round(list_price*rate)`）、メニュー売値/原価/粗利は `lib/work-menus/pricing.ts` に集約。既存画面 `variants-section.tsx`・`work-menus-table.tsx` も同関数を利用（**式は一字一句同一**・端数処理も不変）。
+
+**残**：①**本番での実機確認**（dev 無し・コードのみ反映のため未検証） ②第2段（シート→アプリ取り込み・衝突検知は隠し列の更新日時を使う予定）。
+
+**ローカル確認の前提**：`.env.local` に `SUPABASE_SERVICE_ROLE_KEY` が必要（Google トークン取得が admin client 経由のため）＋ `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`/`GOOGLE_REDIRECT_URI`。
+
+**検証**：`tsc --noEmit` / eslint（変更ファイル）/ `next build` 通過。新規 `lib/google/sheets.ts`・`lib/parts/pricing.ts`・`lib/work-menus/pricing.ts`・`app/dashboard/parts-inventory/sheet-export-actions.ts`・`price-sheet-export.tsx`、変更 `parts-inventory/page.tsx`・`settings/page.tsx`・`variants-section.tsx`・`work-menus-table.tsx`。ブランチ `feature/price-sheet-export`（`5825297`）を `--no-ff` で main に取り込み。
 
 ### 2026-11-05 ── 受注一覧カード（`orders-table.tsx` の BoardCard）に「アーカイブ」ボタンを追加・**本番反映**（コードのみ・DB無改修）
 
