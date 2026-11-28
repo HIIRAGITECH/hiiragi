@@ -35,6 +35,8 @@ const EXPECT = {
   },
 };
 
+// Sheets API のリクエストは多様な形をとるため、検査用途では緩く any で受ける（dev専用スクリプト）。
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Req = Record<string, any>;
 
 function colIndicesFromRequests(reqs: Req[]) {
