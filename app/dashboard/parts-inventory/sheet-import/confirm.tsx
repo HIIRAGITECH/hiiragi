@@ -248,6 +248,7 @@ export default function ImportConfirm({ plan }: { plan: ImportPlan }) {
                 onChange={(v) => setNewPartInclude((s) => ({ ...s, [n.key]: v }))}
                 title={n.title}
                 summary={n.summary}
+                warning={n.warning}
               />
             ))}
           </Section>
@@ -310,10 +311,16 @@ export default function ImportConfirm({ plan }: { plan: ImportPlan }) {
           <div className="wos-gloss">⑥ 変更なし: {plan.unchangedCount} 件</div>
         )}
 
-        {/* ⑦ 取り込まない（シートから消えた） */}
+        {/* ⑦ 取り込まない（シートから消えた／アプリで削除済み） */}
         {plan.removed.length > 0 && (
           <div className="wos-gloss">
-            ⑦ 取り込まない（シートから消えた行 ＝ 削除はアプリで行ってください）: {plan.removed.length} 件
+            ⑦ 取り込まない（シートから消えた／アプリで削除済み ＝ 削除はアプリで行ってください）: {plan.removed.length} 件
+            <ul className="mt-1 list-disc pl-5">
+              {plan.removed.slice(0, 20).map((r, i) => (
+                <li key={i}>{r.title}</li>
+              ))}
+              {plan.removed.length > 20 && <li>ほか {plan.removed.length - 20} 件</li>}
+            </ul>
           </div>
         )}
 
@@ -384,11 +391,13 @@ function ToggleRow({
   onChange,
   title,
   summary,
+  warning,
 }: {
   checked: boolean;
   onChange: (v: boolean) => void;
   title: string;
   summary: string;
+  warning?: string;
 }) {
   return (
     <label className="flex items-start gap-2 rounded border border-[var(--color-line)] p-3">
@@ -396,6 +405,7 @@ function ToggleRow({
       <span className="flex-1">
         <span className="font-medium">{title}</span>
         <span className="block wos-gloss">{summary}</span>
+        {warning && <span className="block text-[var(--color-warn)]">⚠ {warning}</span>}
       </span>
     </label>
   );

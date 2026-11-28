@@ -40,6 +40,7 @@ export type NewItem = {
   part?: SetMap; // 新規部品の本体フィールド（new_part）
   variant?: SetMap; // 売り方フィールド（new_part / new_variant）
   menu?: SetMap; // 新規メニュー（new_menu）
+  warning?: string; // 注意表示（例: 車種指定のみの新規部品＝汎用の売り方が無い）
 };
 
 export type RemovedItem = { title: string };

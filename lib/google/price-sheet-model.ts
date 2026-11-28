@@ -388,8 +388,10 @@ export function parsePartRow(
     if (b == null) errors.push(`「在庫を追跡」は「${TRACK_TRUE}／${TRACK_FALSE}」で入力してください（${trackRaw}）。`);
     else track_stock = b;
   }
+  // NOT NULL。アプリの pickBool と同じく「空欄＝false（＝チェックなし）」に揃える。
+  // DB 既定は true だが、フォームでは未チェック送信＝false になるため空欄→false とする。
   const showRaw = g("明細に出す").trim();
-  let show_in_detail = true;
+  let show_in_detail = false;
   if (showRaw !== "") {
     const b = labelToBool(showRaw, SHOW_TRUE, SHOW_FALSE);
     if (b == null) errors.push(`「明細に出す」は「${SHOW_TRUE}／${SHOW_FALSE}」で入力してください（${showRaw}）。`);
@@ -607,6 +609,10 @@ export function buildPlan(input: BuildPlanInput): ImportPlan {
   const seenPartIds = new Set<string>();
   const seenVariantIds = new Set<string>();
   const seenMenuIds = new Set<string>();
+  // シート行が参照する id が「アプリで削除済み」のとき ⑦ に振り分ける。
+  const deletedRefs: ImportPlan["removed"] = [];
+  // 汎用売り方（車種空）1枚規則のチェック用: 売り方の vehicle_tags 変更後の値。
+  const updatedTags = new Map<string, string[]>();
 
   // ── 部品タブ ──
   const parsedParts = input.rowsPart
@@ -624,6 +630,10 @@ export function buildPlan(input: BuildPlanInput): ImportPlan {
   for (const pr of parsedParts) {
     if (pr.partId && appPartById.has(pr.partId)) {
       (rowsByExistingPart.get(pr.partId) ?? rowsByExistingPart.set(pr.partId, []).get(pr.partId)!).push(pr);
+    } else if (pr.partId && base?.parts[pr.partId]) {
+      // 控えには有るがアプリの現役に無い＝アプリで削除済み。新規扱いにせず ⑦ へ。
+      deletedRefs.push({ title: `部品: ${base.parts[pr.partId].name}（アプリで削除済み）` });
+      seenPartIds.add(pr.partId);
     } else {
       newRows.push(pr);
     }
@@ -690,6 +700,7 @@ export function buildPlan(input: BuildPlanInput): ImportPlan {
             set[fr.key] = (r.variant[fr.key] ?? null) as SetMap[string];
             expected[fr.key] = (appCanonV[fr.key] ?? null) as SetMap[string];
           }
+          if ("vehicle_tags" in set) updatedTags.set(r.variantId, (set.vehicle_tags as string[]) ?? []);
           const item: UpdateItem = {
             key: `variant:${r.variantId}`,
             entity: "variant",
@@ -704,6 +715,12 @@ export function buildPlan(input: BuildPlanInput): ImportPlan {
         } else {
           unchangedCount += 1;
         }
+      } else if (r.variantId && base?.variants[r.variantId] && !appVariantById.has(r.variantId)) {
+        // 控えには有るがアプリの現役に無い売り方＝アプリで削除済み。新規扱いにせず ⑦ へ。
+        deletedRefs.push({
+          title: `売り方: ${base.variants[r.variantId].part_number ?? "（品番なし）"}（アプリで削除済み）`,
+        });
+        seenVariantIds.add(r.variantId);
       } else {
         // 売り方IDが重複（行コピー）/ 空 → この部品への売り方追加。
         newVariants.push({
@@ -761,6 +778,7 @@ export function buildPlan(input: BuildPlanInput): ImportPlan {
         candidates: candidates.map((c) => ({ partId: c.id, label: `${c.name}（${c.external_code ?? "品番なし"}）` })),
         part: toSet(r.part, partKeys),
         variant: toSet(r.variant, variantKeys),
+        warning: genericWarning(r.variant),
       });
     } else {
       newParts.push({
@@ -774,6 +792,7 @@ export function buildPlan(input: BuildPlanInput): ImportPlan {
         candidates: [],
         part: toSet(r.part, partKeys),
         variant: toSet(r.variant, variantKeys),
+        warning: genericWarning(r.variant),
       });
     }
   }
@@ -814,6 +833,10 @@ export function buildPlan(input: BuildPlanInput): ImportPlan {
       } else {
         unchangedCount += 1;
       }
+    } else if (mr.menuId && base?.menus[mr.menuId]) {
+      // 控えには有るがアプリの現役に無いメニュー＝アプリで削除済み。新規扱いにせず ⑦ へ。
+      deletedRefs.push({ title: `メニュー: ${base.menus[mr.menuId].work_name}（アプリで削除済み）` });
+      seenMenuIds.add(mr.menuId);
     } else {
       // メニューIDなし＝新規メニュー。
       if (mr.errors.length > 0) {
@@ -834,8 +857,37 @@ export function buildPlan(input: BuildPlanInput): ImportPlan {
     }
   }
 
-  // ── 削除検知（控えにあるがシートから消えた） ──
-  const removed: ImportPlan["removed"] = [];
+  // ── 汎用売り方（車種空）1枚規則（アプリ checkSingleGeneral と同じ）──
+  // 取り込みで影響を受ける部品だけを対象に、反映後の有効な汎用売り方が2枚以上になるなら入力エラー。
+  const affectedParts = new Set<string>();
+  for (const vid of updatedTags.keys()) {
+    const pid = appVariantById.get(vid)?.part_id;
+    if (pid) affectedParts.add(pid);
+  }
+  for (const nv of newVariants) if (nv.attachPartId) affectedParts.add(nv.attachPartId);
+  for (const pid of affectedParts) {
+    let generic = 0;
+    for (const v of appVariantsByPart.get(pid) ?? []) {
+      const finalTags = updatedTags.has(v.id) ? updatedTags.get(v.id)! : v.vehicle_tags ?? [];
+      if (finalTags.length === 0) generic += 1;
+    }
+    for (const nv of newVariants) {
+      if (nv.attachPartId !== pid) continue;
+      const tags = (nv.variant?.vehicle_tags as string[]) ?? [];
+      if (tags.length === 0) generic += 1;
+    }
+    if (generic >= 2) {
+      const name = appPartById.get(pid)?.name ?? pid;
+      errors.push({
+        title: `部品: ${name}`,
+        message:
+          "全車種共通（車種を指定しない）の売り方は1部品に1つまでです。車種を指定するか、重複する車種空の売り方を解消してください。",
+      });
+    }
+  }
+
+  // ── 削除検知（控えにあるがシートから消えた）＋ アプリで削除済みの参照（⑦） ──
+  const removed: ImportPlan["removed"] = [...deletedRefs];
   if (base) {
     for (const [pid, c] of Object.entries(base.parts)) {
       if (!seenPartIds.has(pid) && appPartById.has(pid)) removed.push({ title: `部品: ${c.name}` });
@@ -872,6 +924,14 @@ function summarizeVariant(c: Canon): string {
   const tags = (c.vehicle_tags as string[]) ?? [];
   return `品番${c.part_number ?? "—"} 定価${c.list_price != null ? Number(c.list_price).toLocaleString("ja-JP") : "—"}${tags.length ? ` 車種:${tags.join("、")}` : ""}`;
 }
+// 案B: 車種が入っている新規部品は汎用（車種空）の売り方を持たない＝車種不一致の受注で価格が出ない。
+function genericWarning(variant: Canon): string | undefined {
+  const tags = (variant.vehicle_tags as string[]) ?? [];
+  return tags.length > 0
+    ? "この部品は車種指定のみです。車種が一致しない受注では価格が出ません（汎用の売り方がありません）。"
+    : undefined;
+}
+
 function summarizeMenu(c: Canon, workCatName: Map<string, string>): string {
   const cat = c.item_category_id ? (workCatName.get(String(c.item_category_id)) ?? "") : "";
   return `${cat ? `[${cat}] ` : ""}売値${Number(c.default_unit_price).toLocaleString("ja-JP")} 原価${Number(c.labor_cost_price).toLocaleString("ja-JP")}`;

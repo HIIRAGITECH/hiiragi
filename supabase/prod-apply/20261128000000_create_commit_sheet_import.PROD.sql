@@ -9,8 +9,6 @@
 
 -- ---------------------------------------------------------------------------
 -- 【1】事前確認 SELECT（本体を流す前に実行）
---   - commit_sheet_import が「まだ無い」こと（fn_exists=false 期待。再適用時は true でも可）
---   - 依存テーブルが揃っていること（3つとも true 期待）
 -- ---------------------------------------------------------------------------
 SELECT
   to_regprocedure('public.commit_sheet_import(jsonb)') IS NOT NULL AS fn_exists,       -- false 期待（初回）
@@ -46,6 +44,7 @@ DECLARE
   v_updated integer := 0;
   v_created integer := 0;
   v_tags    text[];
+  v_gcount  integer;
 BEGIN
   IF v_uid IS NULL THEN
     RAISE EXCEPTION 'not authenticated';
@@ -65,8 +64,8 @@ BEGIN
 
     IF v_table = 'parts_inventory' THEN
       SELECT * INTO v_part FROM public.parts_inventory
-        WHERE id = v_id AND user_id = v_uid FOR UPDATE;
-      IF NOT FOUND THEN RAISE EXCEPTION 'part not found or not owned: %', v_id; END IF;
+        WHERE id = v_id AND user_id = v_uid AND deleted_at IS NULL FOR UPDATE;
+      IF NOT FOUND THEN RAISE EXCEPTION 'STALE: parts_inventory % (見つからない/削除済み)', v_id; END IF;
 
       IF v_exp ? 'name'          AND v_part.name          IS DISTINCT FROM (v_exp->>'name')                       THEN RAISE EXCEPTION 'STALE: parts_inventory %', v_id; END IF;
       IF v_exp ? 'external_code' AND v_part.external_code IS DISTINCT FROM (v_exp->>'external_code')              THEN RAISE EXCEPTION 'STALE: parts_inventory %', v_id; END IF;
@@ -95,8 +94,8 @@ BEGIN
 
     ELSIF v_table = 'parts_inventory_variants' THEN
       SELECT * INTO v_var FROM public.parts_inventory_variants
-        WHERE id = v_id AND user_id = v_uid FOR UPDATE;
-      IF NOT FOUND THEN RAISE EXCEPTION 'variant not found or not owned: %', v_id; END IF;
+        WHERE id = v_id AND user_id = v_uid AND deleted_at IS NULL FOR UPDATE;
+      IF NOT FOUND THEN RAISE EXCEPTION 'STALE: variant % (見つからない/削除済み)', v_id; END IF;
 
       IF v_exp ? 'part_number' AND v_var.part_number IS DISTINCT FROM (v_exp->>'part_number')              THEN RAISE EXCEPTION 'STALE: variant %', v_id; END IF;
       IF v_exp ? 'list_price'  AND v_var.list_price  IS DISTINCT FROM (v_exp->>'list_price')::numeric       THEN RAISE EXCEPTION 'STALE: variant %', v_id; END IF;
@@ -117,12 +116,16 @@ BEGIN
                             THEN ARRAY(SELECT jsonb_array_elements_text(v_set->'vehicle_tags'))
                             ELSE vehicle_tags END
       WHERE id = v_id AND user_id = v_uid;
+
+      SELECT count(*) INTO v_gcount FROM public.parts_inventory_variants
+        WHERE part_id = v_var.part_id AND user_id = v_uid AND deleted_at IS NULL AND cardinality(vehicle_tags) = 0;
+      IF v_gcount > 1 THEN RAISE EXCEPTION '汎用売り方（車種空）は1部品に1つまでです: part %', v_var.part_id; END IF;
       v_updated := v_updated + 1;
 
     ELSIF v_table = 'work_menu_items' THEN
       SELECT * INTO v_menu FROM public.work_menu_items
-        WHERE id = v_id AND user_id = v_uid FOR UPDATE;
-      IF NOT FOUND THEN RAISE EXCEPTION 'menu not found or not owned: %', v_id; END IF;
+        WHERE id = v_id AND user_id = v_uid AND deleted_at IS NULL FOR UPDATE;
+      IF NOT FOUND THEN RAISE EXCEPTION 'STALE: work_menu_items % (見つからない/削除済み)', v_id; END IF;
 
       IF v_exp ? 'work_name'          AND v_menu.work_name          IS DISTINCT FROM (v_exp->>'work_name')                      THEN RAISE EXCEPTION 'STALE: work_menu_items %', v_id; END IF;
       IF v_exp ? 'item_category_id'   AND v_menu.item_category_id   IS DISTINCT FROM NULLIF(v_exp->>'item_category_id','')::uuid THEN RAISE EXCEPTION 'STALE: work_menu_items %', v_id; END IF;
@@ -187,8 +190,9 @@ BEGIN
   LOOP
     v_part_id := NULLIF(v_rec->>'part_id', '')::uuid;
     IF v_part_id IS NULL THEN RAISE EXCEPTION 'part_id required for new variant'; END IF;
-    PERFORM 1 FROM public.parts_inventory WHERE id = v_part_id AND user_id = v_uid FOR UPDATE;
-    IF NOT FOUND THEN RAISE EXCEPTION 'part not found or not owned: %', v_part_id; END IF;
+    PERFORM 1 FROM public.parts_inventory
+      WHERE id = v_part_id AND user_id = v_uid AND deleted_at IS NULL FOR UPDATE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'STALE: parts_inventory % (親部品が見つからない/削除済み)', v_part_id; END IF;
 
     SELECT coalesce(max(display_order) + 1, 0) INTO v_order
       FROM public.parts_inventory_variants WHERE part_id = v_part_id AND user_id = v_uid;
@@ -204,6 +208,10 @@ BEGIN
       v_uid, v_part_id, v_set->>'part_number', (v_set->>'list_price')::numeric, (v_set->>'markup_rate')::numeric,
       v_tags, v_set->>'maker', v_set->>'note', v_order
     );
+
+    SELECT count(*) INTO v_gcount FROM public.parts_inventory_variants
+      WHERE part_id = v_part_id AND user_id = v_uid AND deleted_at IS NULL AND cardinality(vehicle_tags) = 0;
+    IF v_gcount > 1 THEN RAISE EXCEPTION '汎用売り方（車種空）は1部品に1つまでです: part %', v_part_id; END IF;
     v_created := v_created + 1;
   END LOOP;
 
@@ -268,11 +276,7 @@ COMMIT;
 
 -- ---------------------------------------------------------------------------
 -- 【3】事後確認 SELECT（本体の後に実行）
---   期待値:
---     fn_exists        = true
---     is_invoker       = true  （prosecdef=false）
---     authed_execute   = true
---     ledger_logged    = true
+--   期待値: fn_exists=true / is_invoker=true / authed_execute=true / ledger_logged=true
 -- ---------------------------------------------------------------------------
 SELECT
   to_regprocedure('public.commit_sheet_import(jsonb)') IS NOT NULL AS fn_exists,
