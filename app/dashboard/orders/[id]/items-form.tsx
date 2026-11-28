@@ -214,7 +214,9 @@ function rowFromPart(
     // 部品在庫由来は必ず部品行。
     kind: "part",
     name: "",
-    part_name: p.name,
+    // 段階5: 明細に写すのは表示名（お客様向け）。空なら念のため管理名にフォールバック（DB上は空0件）。
+    part_name:
+      p.display_name && p.display_name.trim() !== "" ? p.display_name : p.name,
     note: "",
     quantity: "1",
     labor_cost: "",
@@ -2769,6 +2771,14 @@ function PartPickerModal({
                             </span>
                           )}
                         </div>
+                        {/* 段階5: 候補は管理名で表示するが、明細に写るのは表示名。違うときだけ添える。 */}
+                        {p.display_name &&
+                          p.display_name.trim() !== "" &&
+                          p.display_name !== p.name && (
+                            <div className="text-xs text-emerald-600 dark:text-emerald-400">
+                              明細には「{p.display_name}」と表示
+                            </div>
+                          )}
                       </div>
                       <div className="text-right text-sm text-zinc-700 dark:text-zinc-300">
                         {showBulkPrice ? (

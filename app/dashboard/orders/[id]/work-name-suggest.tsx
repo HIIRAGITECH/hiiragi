@@ -284,6 +284,14 @@ export default function WorkNameSuggest({
                         {internal ? `仕入れ品番 ${internal}` : ""}
                       </span>
                     )}
+                    {/* 段階5: 候補は管理名で表示するが、明細に写るのは表示名。違うときだけ添える。 */}
+                    {p.display_name &&
+                      p.display_name.trim() !== "" &&
+                      p.display_name !== p.name && (
+                        <span className="truncate text-[10px] text-emerald-600 dark:text-emerald-400">
+                          明細には「{p.display_name}」と表示
+                        </span>
+                      )}
                   </span>
                   <span
                     className={`shrink-0 rounded px-1 py-0.5 text-[10px] font-medium leading-none ${STOCK_BADGE_CLASS[level]}`}
