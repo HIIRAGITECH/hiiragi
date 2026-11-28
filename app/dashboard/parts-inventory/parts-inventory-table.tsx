@@ -462,6 +462,22 @@ function SortablePartBody({
               非表示
             </span>
           )}
+          {r.internal_code && (
+            <span
+              className="ml-2 text-[10px] px-1.5 py-0.5 border border-[var(--color-accent)] text-[var(--color-accent)]"
+              title="社内品番（自動採番）"
+            >
+              {r.internal_code}
+            </span>
+          )}
+          {!r.display_name && (
+            <span
+              className="ml-2 text-[10px] px-1.5 py-0.5 border border-[var(--color-warn)] text-[var(--color-warn)]"
+              title="表示名が未設定です（編集で入力してください）"
+            >
+              表示名なし
+            </span>
+          )}
           {r.external_code && (
             <div className="mt-0.5 text-xs text-[var(--color-ink-light)]">
               仕入れ品番: {r.external_code}

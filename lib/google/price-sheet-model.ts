@@ -144,7 +144,9 @@ export function resolvePartCategoryCols(
 export type Canon = Record<string, string | number | boolean | null | string[]>;
 
 export const PART_FIELD_LABELS: Record<string, string> = {
-  name: "部品名",
+  name: "管理名",
+  display_name: "表示名",
+  dimension: "寸法",
   external_code: "仕入れ品番",
   cost_price: "原価",
   category_id: "カテゴリ",
@@ -156,7 +158,7 @@ export const PART_FIELD_LABELS: Record<string, string> = {
   memo: "部品メモ",
 };
 export const VARIANT_FIELD_LABELS: Record<string, string> = {
-  part_number: "社内品番",
+  part_number: "品番",
   list_price: "定価",
   markup_rate: "掛率",
   vehicle_tags: "車種",
@@ -175,6 +177,8 @@ export const MENU_FIELD_LABELS: Record<string, string> = {
 export function canonPartFromDb(p: PartsInventory): Canon {
   return {
     name: p.name,
+    display_name: p.display_name,
+    dimension: p.dimension,
     external_code: p.external_code,
     cost_price: Number(p.cost_price),
     category_id: p.category_id,
@@ -297,10 +301,13 @@ export function partRowCells(
     cat?.l1 ?? "", // カテゴリ(大)
     cat?.l2 ?? "", // カテゴリ(中)
     cat?.l3 ?? "", // カテゴリ(小)
-    p.name,
-    p.external_code ?? "",
-    Number(p.cost_price),
-    v?.part_number ?? "",
+    p.internal_code ?? "", // 社内品番（自動・表示専用）
+    p.name, // 管理名
+    p.display_name ?? "", // 表示名
+    p.dimension ?? "", // 寸法
+    p.external_code ?? "", // 仕入れ品番
+    Number(p.cost_price), // 原価
+    v?.part_number ?? "", // 品番
     v?.list_price ?? null,
     v ? markupRateToPercent(v.markup_rate) : null,
     v ? variantBusinessPrice(v.list_price, v.markup_rate) : null,
@@ -364,8 +371,9 @@ export function parsePartRow(
   const g = (h: string) => cell(row, col.get(h));
   const errors: string[] = [];
 
-  const name = cleanText(g("部品名"));
-  if (!name) errors.push("部品名が空です。");
+  // 管理名は新見出し「管理名」優先、旧見出し「部品名」も読む（切替前のシート互換）。
+  const name = cleanText(g("管理名") || g("部品名"));
+  if (!name) errors.push("管理名が空です。");
 
   // カテゴリ → category_id。新レイアウト（大/中/小 の3列）を優先し、
   // 旧レイアウト（「カテゴリ」1列＝パス）も読める（切替前のシート互換・未反映ガードでも使う）。
@@ -407,6 +415,8 @@ export function parsePartRow(
 
   const part: Canon = {
     name: name ?? "",
+    display_name: cleanText(g("表示名")),
+    dimension: cleanText(g("寸法")),
     external_code: cleanText(g("仕入れ品番")),
     cost_price,
     category_id,
@@ -422,8 +432,9 @@ export function parsePartRow(
   const list_price = listNum != null && listNum >= 0 ? listNum : null;
   const markupPct = parseSheetNumber(g("掛率(%)"));
   const markup_rate = markupPct != null && markupPct >= 0 ? markupPercentToRate(markupPct) : null;
+  // 品番は新見出し「品番」優先、旧見出し「社内品番」も読む（切替前のシート互換）。
   const variant: Canon = {
-    part_number: cleanText(g("社内品番")),
+    part_number: cleanText(g("品番") || g("社内品番")),
     list_price,
     markup_rate,
     vehicle_tags: parseVehicleTags(g("車種")),
@@ -786,6 +797,14 @@ export function buildPlan(input: BuildPlanInput): ImportPlan {
         warning: genericWarning(r.variant),
       });
     } else {
+      // 新規部品は表示名が必須（空なら入力エラー＝DB まで行かせない）。
+      if (!r.part.display_name) {
+        errors.push({
+          title: r.part.name ? String(r.part.name) : "(名称未入力の行)",
+          message: "新規部品は「表示名」が必須です。",
+        });
+        continue;
+      }
       newParts.push({
         key: `newpart:${newParts.length}`,
         kind: "new_part",

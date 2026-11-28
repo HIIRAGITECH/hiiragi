@@ -105,6 +105,57 @@ export async function renamePartCategory(
   return { success: true };
 }
 
+// 社内品番の記号を設定/変更（大・中のみ）。空は null。
+// 形式: 英大文字と数字 2〜4文字。同じ親の中で一意（DBの一意インデックスで最終担保）。
+// 記号を変えると DB トリガが配下の部品の社内品番を振り直す。
+export async function setPartCategoryCode(
+  id: string,
+  rawCode: string,
+): Promise<ActionResult> {
+  if (!id) return { error: "ID が不正です。" };
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { error: "認証エラー: 再度ログインしてください。" };
+
+  const { data: node } = await supabase
+    .from("part_categories")
+    .select("id, level")
+    .eq("id", id)
+    .eq("user_id", user.id)
+    .maybeSingle();
+  if (!node) return { error: "対象のカテゴリが見つかりません。" };
+  if (node.level > 2) {
+    return { error: "記号は大分類・中分類にだけ設定できます。" };
+  }
+
+  const trimmed = rawCode.trim().toUpperCase();
+  let code: string | null = null;
+  if (trimmed !== "") {
+    if (!/^[A-Z0-9]{2,4}$/.test(trimmed)) {
+      return { error: "記号は英大文字と数字で2〜4文字にしてください（例: FF, SP, GB）。" };
+    }
+    code = trimmed;
+  }
+
+  const { error } = await supabase
+    .from("part_categories")
+    .update({ code })
+    .eq("id", id)
+    .eq("user_id", user.id);
+  if (error) {
+    if (error.code === "23505") {
+      return { error: "同じ親の中でその記号は既に使われています。別の記号にしてください。" };
+    }
+    return { error: `記号の更新に失敗しました: ${error.message}` };
+  }
+
+  revalidatePath(PATH);
+  revalidatePath("/dashboard/parts-inventory");
+  return { success: true };
+}
+
 // 削除: ハード削除。配下(中・小)は DB の ON DELETE CASCADE で一緒に消える。
 export async function deletePartCategory(id: string): Promise<ActionResult> {
   if (!id) return { error: "ID が不正です。" };

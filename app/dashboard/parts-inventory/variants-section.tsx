@@ -117,9 +117,9 @@ function PriceCard({ slot, onRemove }: { slot: Slot; onRemove: () => void }) {
 
       <div>
         <label className="wos-label">
-          社内品番{" "}
+          品番{" "}
           <span className="text-xs text-[var(--color-ink-light)]">
-            （お客様に見せる品番）
+            （メーカー品番／仕入れ品番）
           </span>
         </label>
         <input

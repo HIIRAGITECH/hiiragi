@@ -8,6 +8,7 @@ import {
   deletePartCategory,
   movePartCategory,
   renamePartCategory,
+  setPartCategoryCode,
 } from "./actions";
 
 type Props = { rows: PartCategory[] };
@@ -91,6 +92,21 @@ export default function PartCategoriesManager({ rows }: Props) {
     else refresh();
   }
 
+  // 社内品番の記号（大・中のみ）。入力例 FF / SP。空で解除。変更すると配下の部品番号が振り直される。
+  async function handleSetCode(node: PartCategory) {
+    const input = window.prompt(
+      `「${node.name}」の社内品番の記号（英大文字と数字2〜4文字・例 FF）。空にすると解除します。\n※記号を変えると、このカテゴリ配下の部品の社内品番が振り直されます。`,
+      node.code ?? "",
+    );
+    if (input === null) return; // キャンセル
+    const res = await setPartCategoryCode(node.id, input);
+    if ("error" in res) {
+      alert(res.error);
+      return;
+    }
+    refresh();
+  }
+
   function startAdd(parentId: string) {
     setEditingId(null);
     setAddingParent(parentId);
@@ -134,6 +150,7 @@ export default function PartCategoriesManager({ rows }: Props) {
                   onCancelEdit={() => setEditingId(null)}
                   onDelete={handleDelete}
                   onMove={handleMove}
+                  onSetCode={handleSetCode}
                 />
               ))}
             </ul>
@@ -192,6 +209,7 @@ function CategoryNode({
   onCancelEdit,
   onDelete,
   onMove,
+  onSetCode,
 }: {
   node: PartCategory;
   siblings: PartCategory[];
@@ -212,9 +230,11 @@ function CategoryNode({
   onCancelEdit: () => void;
   onDelete: (node: PartCategory) => void;
   onMove: (id: string, direction: "up" | "down") => void;
+  onSetCode: (node: PartCategory) => void;
 }) {
   const kids = childrenOf.get(node.id) ?? [];
   const canAddChild = node.level < 3;
+  const canHaveCode = node.level <= 2;
   const isEditing = editingId === node.id;
   const childLabel = LEVEL_LABEL[node.level + 1] ?? "";
 
@@ -262,7 +282,30 @@ function CategoryNode({
             <span className="font-semibold text-[var(--color-ink)]">
               {node.name}
             </span>
+            {canHaveCode &&
+              (node.code ? (
+                <span
+                  className="text-[10px] px-1.5 py-0.5 border border-[var(--color-accent)] text-[var(--color-accent)] shrink-0"
+                  title="社内品番の記号"
+                >
+                  記号 {node.code}
+                </span>
+              ) : (
+                <span className="text-[10px] text-[var(--color-ink-light)] shrink-0">
+                  記号なし
+                </span>
+              ))}
             <div className="ml-auto flex items-center gap-1">
+              {canHaveCode && (
+                <button
+                  type="button"
+                  className="wos-btn-ghost wos-btn-xs"
+                  disabled={pending}
+                  onClick={() => onSetCode(node)}
+                >
+                  記号
+                </button>
+              )}
               {canAddChild &&
                 (addingParent === node.id ? null : (
                   <button
@@ -318,6 +361,7 @@ function CategoryNode({
               onCancelEdit={onCancelEdit}
               onDelete={onDelete}
               onMove={onMove}
+              onSetCode={onSetCode}
             />
           ))}
           {addingParent === node.id && (

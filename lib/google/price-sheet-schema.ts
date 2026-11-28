@@ -27,14 +27,19 @@ export type SheetCol = {
 };
 
 // ── 部品タブ列スキーマ（カテゴリは 大/中/小 の3列）──
+//   段階1+2: 「社内品番(自動・表示専用)」「表示名」「寸法」を追加。従来の「社内品番」列は「品番」に改称
+//   （中身は variant.part_number のまま＝メーカー品番/仕入れ品番）。
 export const PART_COLS: SheetCol[] = [
   { header: "カテゴリ(大)", kind: "text", dropdown: "partCatBig" },
   { header: "カテゴリ(中)", kind: "text", dropdown: "partCatMid" },
   { header: "カテゴリ(小)", kind: "text", dropdown: "partCatSmall" },
-  { header: "部品名", kind: "text", field: { scope: "part", key: "name", label: "部品名" } },
+  { header: "社内品番", kind: "text", protected: true }, // 自動採番・表示専用（取り込まない）
+  { header: "管理名", kind: "text", field: { scope: "part", key: "name", label: "管理名" } },
+  { header: "表示名", kind: "text", field: { scope: "part", key: "display_name", label: "表示名" } },
+  { header: "寸法", kind: "text", field: { scope: "part", key: "dimension", label: "寸法" } },
   { header: "仕入れ品番", kind: "text", field: { scope: "part", key: "external_code", label: "仕入れ品番" } },
   { header: "原価", kind: "yen", field: { scope: "part", key: "cost_price", label: "原価" } },
-  { header: "社内品番", kind: "text", field: { scope: "variant", key: "part_number", label: "社内品番" } },
+  { header: "品番", kind: "text", field: { scope: "variant", key: "part_number", label: "品番" } },
   { header: "定価", kind: "yen", field: { scope: "variant", key: "list_price", label: "定価" } },
   { header: "掛率(%)", kind: "percent", field: { scope: "variant", key: "markup_rate", label: "掛率" } },
   { header: "業販価格", kind: "yen", protected: true },
