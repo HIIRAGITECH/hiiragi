@@ -102,6 +102,8 @@ export type PartCategory = {
   parent_id: string | null;
   name: string;
   level: number; // 1=大 / 2=中 / 3=小
+  // 社内品番の記号（大・中のみ。英大文字と数字2〜4文字・同じ親の中で一意）。小・未設定は null。
+  code: string | null;
   sort_order: number;
   created_at: string;
   updated_at: string;
@@ -315,7 +317,13 @@ export type Order = {
 export type PartsInventory = {
   id: string;
   user_id: string;
-  name: string;
+  name: string; // 管理名（社内用・寸法を含む）
+  // 表示名（明細・請求書に出す／寸法を含まない）。段階1で追加。既存は name でバックフィル済み。
+  // 受注明細への反映（表示名への切替）は段階5。
+  display_name: string | null;
+  // 寸法（社内用・文字1つ 例 43/47/15）。顧客には出さない。
+  dimension: string | null;
+  // 社内品番。段階2で「大記号-中記号-連番」を自動採番（DBトリガ）。表示専用（手入力しない）。
   internal_code: string | null;
   external_code: string | null;
   cost_price: number;
@@ -354,8 +362,11 @@ export type PartsInventoryVariant = {
   id: string;
   user_id: string;
   part_id: string;
+  // 品番（メーカー品番＝仕入れ品番）。画面・シートの表示名は「品番」。
   part_number: string | null;
   list_price: number | null;
+  // 仕入れ値（段階4で使用開始。段階2では列のみ）。
+  cost_price: number | null;
   vehicle_tags: string[];
   maker: string | null;
   note: string | null;

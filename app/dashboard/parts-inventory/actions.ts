@@ -63,6 +63,10 @@ function pickStringArray(formData: FormData, key: string): string[] {
 // （既存データのフォールバック・ロールバック保険のため残置）。
 type PartPayload = {
   name: string;
+  // 表示名（明細・請求書に出す／寸法を含まない）。必須。
+  display_name: string;
+  // 寸法（社内用）。任意。
+  dimension: string | null;
   external_code: string | null;
   cost_price: number;
   show_in_detail: boolean;
@@ -79,9 +83,13 @@ type PartPayload = {
 
 function readPartPayload(formData: FormData): PartPayload | { error: string } {
   const name = pickString(formData, "name");
-  if (!name) return { error: "部品名は必須です。" };
+  if (!name) return { error: "管理名は必須です。" };
+  const display_name = pickString(formData, "display_name");
+  if (!display_name) return { error: "表示名は必須です。" };
   return {
     name,
+    display_name,
+    dimension: pickString(formData, "dimension"),
     external_code: pickString(formData, "external_code"),
     cost_price: pickNumber(formData, "cost_price", 0),
     show_in_detail: pickBool(formData, "show_in_detail"),
@@ -462,8 +470,9 @@ export async function duplicatePart(formData: FormData) {
 
   const { data: src } = await supabase
     .from("parts_inventory")
+    // internal_code は複製しない（同じ category なら DB トリガが新しい番号を採番する＝一意制約を守る）。
     .select(
-      "name, internal_code, external_code, cost_price, sale_price, show_in_detail, reorder_point, supplier, unit, memo, track_stock, category_id",
+      "name, display_name, dimension, external_code, cost_price, sale_price, show_in_detail, reorder_point, supplier, unit, memo, track_stock, category_id",
     )
     .eq("id", id)
     .eq("user_id", user.id)

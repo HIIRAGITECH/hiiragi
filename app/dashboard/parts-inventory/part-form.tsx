@@ -61,18 +61,68 @@ export default function PartForm({
 
   return (
     <form action={formAction} onSubmit={handleSubmit} className="wos-card space-y-5">
-      <div>
-        <label htmlFor="name" className="wos-label">
-          部品名<span className="wos-req">*</span>
-        </label>
-        <input
-          id="name"
-          name="name"
-          required
-          defaultValue={initial?.name ?? ""}
-          className="wos-input"
-          placeholder="例: SHOWA フォークオイル SS-19"
-        />
+      <div className="grid gap-5 sm:grid-cols-2">
+        <div>
+          <label htmlFor="display_name" className="wos-label">
+            表示名<span className="wos-req">*</span>
+          </label>
+          <input
+            id="display_name"
+            name="display_name"
+            required
+            defaultValue={initial?.display_name ?? ""}
+            className="wos-input"
+            placeholder="例: フォークオイル"
+          />
+          <p className="mt-1 text-xs text-[var(--color-ink-light)]">
+            明細・請求書に出る名前。寸法は入れないでください（お客様に見えます）。
+          </p>
+        </div>
+        <div>
+          <label htmlFor="name" className="wos-label">
+            管理名（社内用）<span className="wos-req">*</span>
+          </label>
+          <input
+            id="name"
+            name="name"
+            required
+            defaultValue={initial?.name ?? ""}
+            className="wos-input"
+            placeholder="例: SHOWA フォークオイル SS-19 φ43"
+          />
+          <p className="mt-1 text-xs text-[var(--color-ink-light)]">
+            社内の管理・検索用。寸法を含めてOK（お客様には出ません）。
+          </p>
+        </div>
+      </div>
+
+      <div className="grid gap-5 sm:grid-cols-2">
+        <div>
+          <label htmlFor="dimension" className="wos-label">
+            寸法（社内用） <span className="text-xs text-[var(--color-ink-light)]">（任意）</span>
+          </label>
+          <input
+            id="dimension"
+            name="dimension"
+            defaultValue={initial?.dimension ?? ""}
+            className="wos-input"
+            placeholder="例: 43/47/15"
+          />
+          <p className="mt-1 text-xs text-[var(--color-ink-light)]">
+            お客様には出ません。
+          </p>
+        </div>
+        <div>
+          <span className="wos-label">社内品番（自動）</span>
+          <div className="bg-[var(--color-cream)] border border-[var(--color-line)] px-3 py-2 text-sm text-[var(--color-ink-soft)]">
+            {isEdit
+              ? (initial?.internal_code ?? "（カテゴリ記号が未設定）")
+              : "登録後に自動で付きます"}
+          </div>
+          <p className="mt-1 text-xs text-[var(--color-ink-light)]">
+            カテゴリの記号（大・中）から「FF-SP-001」の形で自動採番します。手入力はできません。
+          </p>
+        </div>
       </div>
 
       {/* 一階＝物理部品。仕入れ品番（社外品番）と原価・在庫はここで共通。 */}
