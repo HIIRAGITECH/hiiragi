@@ -478,9 +478,14 @@ function SortablePartBody({
               表示名なし
             </span>
           )}
+          {r.display_name && r.display_name !== r.name && (
+            <div className="mt-0.5 text-xs text-[var(--color-ink-light)]">
+              表示名: {r.display_name}
+            </div>
+          )}
           {r.external_code && (
             <div className="mt-0.5 text-xs text-[var(--color-ink-light)]">
-              仕入れ品番: {r.external_code}
+              仕入れ品番（旧）: {r.external_code}
             </div>
           )}
           {r.supplier && (
@@ -625,7 +630,7 @@ function PriceHangers({ variants }: { variants: PartsInventoryVariant[] }) {
               {isGeneral ? "全車種共通" : v.vehicle_tags.join("・")}
             </span>
             <span className="text-[var(--color-ink-light)]">
-              社内 {v.part_number ?? "—"}
+              仕入れ品番 {v.part_number ?? "—"}
             </span>
             <span>
               定価 {v.list_price != null ? formatYen(v.list_price) : "—"}

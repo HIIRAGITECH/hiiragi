@@ -279,9 +279,9 @@ export default function WorkNameSuggest({
                     </span>
                     {(internal || p.external_code) && (
                       <span className="truncate text-[10px] text-zinc-400 dark:text-zinc-500">
-                        {internal ? `社内 ${internal}` : ""}
+                        {internal ? `仕入れ品番 ${internal}` : ""}
                         {internal && p.external_code ? "・" : ""}
-                        {p.external_code ? `社外 ${p.external_code}` : ""}
+                        {p.external_code ? `仕入れ品番（旧） ${p.external_code}` : ""}
                       </span>
                     )}
                   </span>

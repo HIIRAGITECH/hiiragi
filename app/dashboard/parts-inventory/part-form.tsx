@@ -151,7 +151,7 @@ export default function PartForm({
       <div className="grid gap-5 sm:grid-cols-2">
         <div>
           <label htmlFor="external_code" className="wos-label">
-            仕入れ品番（社外品番） <span className="text-xs text-[var(--color-ink-light)]">（任意）</span>
+            仕入れ品番（旧） <span className="text-xs text-[var(--color-ink-light)]">（任意・段階3で売り方側に移行）</span>
           </label>
           <input
             id="external_code"

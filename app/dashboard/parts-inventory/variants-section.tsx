@@ -64,7 +64,7 @@ export function VariantEditorFields({
     <div>
       <div className="wos-sec-label mb-1">価格</div>
       <p className="mb-4 text-xs text-[var(--color-ink-light)]">
-        社内品番・定価・業販掛け率を価格カードで登録します。原価・仕入れ品番・在庫は上の本体側で共通です。車種を指定しないカードが全車種共通の価格になり、受注で車種が一致しないときに使われます（全車種共通は1つだけ）。
+        仕入れ品番・定価・業販掛け率を価格カードで登録します。原価・在庫は上の本体側で共通です。車種を指定しないカードが全車種共通の価格になり、受注で車種が一致しないときに使われます（全車種共通は1つだけ）。
       </p>
 
       <div className="space-y-3">
@@ -117,9 +117,9 @@ function PriceCard({ slot, onRemove }: { slot: Slot; onRemove: () => void }) {
 
       <div>
         <label className="wos-label">
-          品番{" "}
+          仕入れ品番{" "}
           <span className="text-xs text-[var(--color-ink-light)]">
-            （メーカー品番／仕入れ品番）
+            （買うときの番号・この売り方ごと）
           </span>
         </label>
         <input

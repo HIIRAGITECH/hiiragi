@@ -2690,7 +2690,7 @@ function PartPickerModal({
             <SearchInput
               value={query}
               onChange={setQuery}
-              placeholder="部品名・社内品番・社外品番で検索"
+              placeholder="部品名・社内品番・仕入れ品番で検索"
               className="ml-auto w-64"
             />
           </div>

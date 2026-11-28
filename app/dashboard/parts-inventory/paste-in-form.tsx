@@ -530,7 +530,7 @@ function RowCard({
                   />
                   <span className="font-medium">{m.name}</span>
                   <span className="text-xs text-[var(--color-ink-light)]">
-                    仕入れ品番 {m.external_code ?? "—"} ／ 原価 {formatYen(m.cost_price)}
+                    仕入れ品番（旧） {m.external_code ?? "—"} ／ 原価 {formatYen(m.cost_price)}
                   </span>
                 </label>
               ))}
@@ -614,7 +614,7 @@ function RowCard({
                   />
                 </div>
                 <div>
-                  <label className="wos-label">仕入れ品番</label>
+                  <label className="wos-label">仕入れ品番（旧）</label>
                   <input
                     value={row.newCode}
                     onChange={(e) => onChange({ newCode: e.target.value })}
