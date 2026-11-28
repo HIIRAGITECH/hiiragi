@@ -10,7 +10,7 @@ import {
   isSheetsApiDisabled,
   readTabValues,
 } from "@/lib/google/sheets";
-import { buildCatIndex, buildPlan, type Snapshot } from "@/lib/google/price-sheet-model";
+import { buildCatIndex, buildPlan, parseBackupRows } from "@/lib/google/price-sheet-model";
 import type {
   CommitImportResult,
   ImportPlan,
@@ -31,22 +31,11 @@ import { refreshPriceSheet } from "./sheet-export-actions";
 
 export type LoadPlanResult =
   | { ok: true; plan: ImportPlan }
-  | { ok: false; code: "not_connected" | "no_sheet" | "sheets_disabled" | "error"; message: string };
-
-async function readBackup(
-  sheets: Awaited<ReturnType<typeof getDriveAndSheets>>["sheets"],
-  spreadsheetId: string,
-): Promise<Snapshot | null> {
-  const vals = await readTabValues(sheets, spreadsheetId, BACKUP_TAB);
-  const raw = vals[0]?.[0];
-  if (!raw) return null;
-  try {
-    const s = JSON.parse(raw) as Snapshot;
-    return s && s.parts && s.variants && s.menus ? s : null;
-  } catch {
-    return null;
-  }
-}
+  | {
+      ok: false;
+      code: "not_connected" | "no_sheet" | "no_backup" | "sheets_disabled" | "error";
+      message: string;
+    };
 
 export async function loadImportPlan(): Promise<LoadPlanResult> {
   const supabase = await createClient();
@@ -68,11 +57,22 @@ export async function loadImportPlan(): Promise<LoadPlanResult> {
     }
     const { spreadsheetId, url, multiple } = found;
 
-    const [partVals, menuVals, base] = await Promise.all([
+    const [partVals, menuVals, backupVals] = await Promise.all([
       readTabValues(sheets, spreadsheetId, MANAGED_TABS.parts),
       readTabValues(sheets, spreadsheetId, MANAGED_TABS.workMenus),
-      readBackup(sheets, spreadsheetId),
+      readTabValues(sheets, spreadsheetId, BACKUP_TAB),
     ]);
+
+    // 控えが読めない/壊れている/旧シートで無い → 3者比較できない。推測で進めず中止する。
+    const base = parseBackupRows(backupVals);
+    if (!base) {
+      return {
+        ok: false,
+        code: "no_backup",
+        message:
+          "控え（変更前の値）が読めません。先に「スプレッドシートを最新にする」を押して作り直してから、もう一度お試しください。",
+      };
+    }
 
     const [partsRes, variantsRes, catsRes, menusRes, wcatsRes] = await Promise.all([
       supabase.from("parts_inventory").select("*").eq("user_id", user.id).is("deleted_at", null),

@@ -877,6 +877,55 @@ function summarizeMenu(c: Canon, workCatName: Map<string, string>): string {
   return `${cat ? `[${cat}] ` : ""}売値${Number(c.default_unit_price).toLocaleString("ja-JP")} 原価${Number(c.labor_cost_price).toLocaleString("ja-JP")}`;
 }
 
+// 控え（_控え タブ）の保存形式: 1行＝1件。[kind, id, json]。
+//   kind='meta'  … exportedAt を 3列目に持つ
+//   kind='part'|'variant'|'menu' … id と canonical JSON（1レコード＝1セル）
+// 1セルに全部を JSON で入れると 5万文字上限で溢れるため、行に分割する。
+export function snapshotToRows(snap: Snapshot): (string | number | null)[][] {
+  const rows: (string | number | null)[][] = [["meta", "", snap.exportedAt]];
+  for (const [id, c] of Object.entries(snap.parts)) rows.push(["part", id, JSON.stringify(c)]);
+  for (const [id, c] of Object.entries(snap.variants)) rows.push(["variant", id, JSON.stringify(c)]);
+  for (const [id, c] of Object.entries(snap.menus)) rows.push(["menu", id, JSON.stringify(c)]);
+  return rows;
+}
+
+// 控えの行を Snapshot に戻す。
+//   - 行が無い（タブ無し・空）                → null（＝控え無し / 読めない）
+//   - 旧形式（1セル JSON）・壊れた JSON       → null（＝読めない）
+//   - meta 行も有効レコードも1つも無い        → null
+// null のときは「推測で進めない」＝取り込みは中止し、書き出しガードは素通り（作り直す）。
+export function parseBackupRows(rows: string[][]): Snapshot | null {
+  if (!rows || rows.length === 0) return null;
+  const snap: Snapshot = { exportedAt: "", parts: {}, variants: {}, menus: {} };
+  let sawMeta = false;
+  let sawRecord = false;
+  try {
+    for (const r of rows) {
+      const kind = (r[0] ?? "").trim();
+      const id = (r[1] ?? "").trim();
+      const json = r[2] ?? "";
+      if (kind === "meta") {
+        sawMeta = true;
+        snap.exportedAt = r[2] ?? "";
+      } else if (kind === "part") {
+        snap.parts[id] = JSON.parse(json) as Canon;
+        sawRecord = true;
+      } else if (kind === "variant") {
+        snap.variants[id] = JSON.parse(json) as Canon;
+        sawRecord = true;
+      } else if (kind === "menu") {
+        snap.menus[id] = JSON.parse(json) as Canon;
+        sawRecord = true;
+      }
+      // 未知の kind（旧形式の JSON ブロブ等）は無視する。
+    }
+  } catch {
+    return null; // 壊れた JSON
+  }
+  if (!sawMeta && !sawRecord) return null; // 旧形式 / 中身なし＝読めない扱い
+  return snap;
+}
+
 // 書き出し時の控えスナップショットを DB 行から作る。
 export function buildSnapshot(
   parts: PartsInventory[],

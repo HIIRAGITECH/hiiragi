@@ -27,7 +27,9 @@ import {
   buildPlan,
   buildSnapshot,
   countUnapplied,
+  parseBackupRows,
   partRowCells,
+  snapshotToRows,
   SHOW_TRUE,
   SHOW_FALSE,
 } from "@/lib/google/price-sheet-model";
@@ -344,9 +346,9 @@ export async function refreshPriceSheet(force = false): Promise<RefreshResult> {
       freezeHeaderRow: true,
     });
 
-    // ── _控え（スナップショット＝3者比較の base） ──
+    // ── _控え（スナップショット＝3者比較の base・1行=1件で保存） ──
     const snapshot = buildSnapshot(data.parts, data.variants, data.menus, new Date().toISOString());
-    await writeHiddenTab(sheets, spreadsheetId, BACKUP_TAB, [[JSON.stringify(snapshot)]]);
+    await writeHiddenTab(sheets, spreadsheetId, BACKUP_TAB, snapshotToRows(snapshot));
 
     return { ok: true, url, partsRows: partRows.length, menuRows: menuRows.length, multiple };
   } catch (e) {
@@ -355,21 +357,13 @@ export async function refreshPriceSheet(force = false): Promise<RefreshResult> {
   }
 }
 
-// _控え タブ（A1 の JSON）を読む。無い/壊れていれば null（＝第1段で作ったシート→ガードなし）。
+// _控え タブ（1行=1件）を読む。無い/壊れていれば null（＝第1段で作ったシート等→ガードなし＝素通りで作り直す）。
 async function readBackup(
   sheets: Awaited<ReturnType<typeof getDriveAndSheets>>["sheets"],
   spreadsheetId: string,
 ): Promise<Snapshot | null> {
   const vals = await readTabValues(sheets, spreadsheetId, BACKUP_TAB);
-  const raw = vals[0]?.[0];
-  if (!raw) return null;
-  try {
-    const s = JSON.parse(raw) as Snapshot;
-    if (s && typeof s === "object" && s.parts && s.variants && s.menus) return s;
-    return null;
-  } catch {
-    return null;
-  }
+  return parseBackupRows(vals);
 }
 
 // ── ② 決算在庫を書き出す（基準日を選ぶ） ───────────────────────────
