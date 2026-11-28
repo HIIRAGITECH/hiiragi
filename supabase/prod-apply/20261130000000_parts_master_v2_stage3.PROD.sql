@@ -41,6 +41,10 @@ BEGIN;
 DO $backfill$
 DECLARE v_uid uuid := 'ef2412c7-7f41-4892-9cf1-f9549b057528';
 BEGIN
+  -- 段階1+2 からの漏れ対策: display_name が空の有効部品は管理名(name)で埋める（idempotent）。
+  UPDATE public.parts_inventory SET display_name = name
+  WHERE user_id = v_uid AND deleted_at IS NULL AND (display_name IS NULL OR btrim(display_name) = '');
+
   -- A
   WITH a_parts AS (
     SELECT p.id, p.external_code FROM public.parts_inventory p
@@ -85,8 +89,11 @@ END $backfill$;
 
 -- (1-検証)
 DO $verify$
-DECLARE v_uid uuid := 'ef2412c7-7f41-4892-9cf1-f9549b057528'; v_unmig integer; v_dup integer;
+DECLARE v_uid uuid := 'ef2412c7-7f41-4892-9cf1-f9549b057528'; v_unmig integer; v_dup integer; v_nodisp integer;
 BEGIN
+  SELECT count(*) INTO v_nodisp FROM public.parts_inventory
+  WHERE user_id=v_uid AND deleted_at IS NULL AND (display_name IS NULL OR btrim(display_name)='');
+  IF v_nodisp>0 THEN RAISE EXCEPTION '検証失敗: 表示名が空の有効部品が % 件', v_nodisp; END IF;
   SELECT count(*) INTO v_unmig FROM public.parts_inventory p
   WHERE p.user_id=v_uid AND p.deleted_at IS NULL AND p.external_code IS NOT NULL AND btrim(p.external_code)<>''
     AND NOT EXISTS (SELECT 1 FROM public.parts_inventory_variants v WHERE v.part_id=p.id AND v.deleted_at IS NULL
@@ -136,8 +143,9 @@ BEGIN
       v_name := NULLIF(btrim(coalesce(v_line->>'name','')),'');
       IF v_name IS NULL THEN RAISE EXCEPTION 'name required for new line'; END IF;
       SELECT coalesce(min(display_order)-1,0) INTO v_order FROM public.parts_inventory WHERE user_id=v_uid;
-      INSERT INTO public.parts_inventory (user_id, name, unit, supplier, cost_price, stock_quantity, track_stock, display_order)
-      VALUES (v_uid, v_name, NULLIF(btrim(coalesce(v_line->>'unit','')),''), NULLIF(btrim(coalesce(v_line->>'supplier','')),''), coalesce(v_unit_cost,0), v_qty, false, v_order)
+      INSERT INTO public.parts_inventory (user_id, name, display_name, unit, supplier, cost_price, stock_quantity, track_stock, display_order)
+      VALUES (v_uid, v_name, coalesce(nullif(btrim(coalesce(v_line->>'display_name','')),''), v_name),
+        NULLIF(btrim(coalesce(v_line->>'unit','')),''), NULLIF(btrim(coalesce(v_line->>'supplier','')),''), coalesce(v_unit_cost,0), v_qty, false, v_order)
       RETURNING id INTO v_new_id;
       INSERT INTO public.parts_inventory_variants (user_id, part_id, part_number, list_price, markup_rate, vehicle_tags, display_order)
       VALUES (v_uid, v_new_id, NULLIF(btrim(coalesce(v_line->>'part_number', v_line->>'external_code', '')),''), NULL, NULL, '{}'::text[], 0);
@@ -314,6 +322,9 @@ SELECT
   (SELECT count(*) FROM (SELECT v.part_id FROM parts_inventory_variants v JOIN parts_inventory p ON p.id=v.part_id
       WHERE p.user_id='ef2412c7-7f41-4892-9cf1-f9549b057528' AND p.deleted_at IS NULL AND v.deleted_at IS NULL AND cardinality(v.vehicle_tags)=0
       GROUP BY v.part_id HAVING count(*)>1) q) AS dup_generic,
+  (SELECT count(*)=0 FROM parts_inventory
+     WHERE user_id='ef2412c7-7f41-4892-9cf1-f9549b057528' AND deleted_at IS NULL
+       AND (display_name IS NULL OR btrim(display_name)='')) AS display_name_ok,
   to_regprocedure('public.commit_paste_stock_in(text,text,text,jsonb)') IS NOT NULL AS paste_ok,
   to_regprocedure('public.commit_sheet_import(jsonb)') IS NOT NULL AS sheet_ok,
   EXISTS (SELECT 1 FROM supabase_migrations.schema_migrations WHERE version='20261130000000') AS ledger_logged;

@@ -23,6 +23,8 @@ export type CommitLine =
   | {
       action: "new";
       name: string;
+      // 表示名（明細・請求書に出す）。空なら RPC 側で品名(name)にフォールバック。
+      display_name: string | null;
       // 段階3: 仕入れ品番は1階 external_code ではなく、作る2階 part_number に書く。
       part_number: string | null;
       unit: string | null;

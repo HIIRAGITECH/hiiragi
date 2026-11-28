@@ -40,6 +40,7 @@ type Row = {
   updateCost: boolean;
   // 新規登録の編集フィールド（初期値は納品書の値）
   newName: string;
+  newDisplay: string;
   newCode: string;
   newCost: string;
   newUnit: string;
@@ -196,6 +197,7 @@ export default function PasteStockInForm({ parts }: { parts: PastePart[] }) {
         selection,
         updateCost: true,
         newName: rl.name,
+        newDisplay: rl.name, // 表示名は品名で初期化（編集可・空なら品名にフォールバック）
         newCode: rl.code,
         newCost: rl.unitCost != null ? String(rl.unitCost) : "",
         newUnit: "",
@@ -242,6 +244,7 @@ export default function PasteStockInForm({ parts }: { parts: PastePart[] }) {
         lines.push({
           action: "new",
           name: r.newName.trim(),
+          display_name: r.newDisplay.trim() === "" ? null : r.newDisplay.trim(),
           part_number: r.newCode.trim() === "" ? null : r.newCode.trim(),
           unit: r.newUnit.trim() === "" ? null : r.newUnit.trim(),
           supplier: supplier.trim() === "" ? null : supplier.trim(),
@@ -610,11 +613,20 @@ function RowCard({
               </p>
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="wos-label">品名<span className="wos-req">*</span></label>
+                  <label className="wos-label">品名（管理名）<span className="wos-req">*</span></label>
                   <input
                     value={row.newName}
                     onChange={(e) => onChange({ newName: e.target.value })}
                     className="wos-input"
+                  />
+                </div>
+                <div>
+                  <label className="wos-label">表示名</label>
+                  <input
+                    value={row.newDisplay}
+                    onChange={(e) => onChange({ newDisplay: e.target.value })}
+                    className="wos-input"
+                    placeholder="明細・請求書に出る名前（空なら品名）"
                   />
                 </div>
                 <div>

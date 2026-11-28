@@ -25,6 +25,12 @@ DO $backfill$
 DECLARE
   v_uid uuid := 'ef2412c7-7f41-4892-9cf1-f9549b057528';
 BEGIN
+  -- 段階1+2 からの漏れ対策: display_name が空の有効部品は管理名(name)で埋める（idempotent）。
+  UPDATE public.parts_inventory
+  SET display_name = name
+  WHERE user_id = v_uid AND deleted_at IS NULL
+    AND (display_name IS NULL OR btrim(display_name) = '');
+
   -- A: part_number が全空の部品 → 汎用（無ければ単一）の売り方へ ext を入れる。
   WITH a_parts AS (
     SELECT p.id, p.external_code
@@ -91,7 +97,13 @@ DECLARE
   v_uid uuid := 'ef2412c7-7f41-4892-9cf1-f9549b057528';
   v_unmigrated integer;
   v_dup_generic integer;
+  v_no_display integer;
 BEGIN
+  SELECT count(*) INTO v_no_display FROM public.parts_inventory
+  WHERE user_id = v_uid AND deleted_at IS NULL AND (display_name IS NULL OR btrim(display_name) = '');
+  IF v_no_display > 0 THEN
+    RAISE EXCEPTION '検証失敗: 表示名(display_name)が空の有効部品が % 件あります', v_no_display;
+  END IF;
   SELECT count(*) INTO v_unmigrated
   FROM public.parts_inventory p
   WHERE p.user_id = v_uid AND p.deleted_at IS NULL
@@ -167,10 +179,13 @@ BEGIN
       IF v_name IS NULL THEN RAISE EXCEPTION 'name required for new line'; END IF;
       SELECT coalesce(min(display_order) - 1, 0) INTO v_order FROM public.parts_inventory WHERE user_id = v_uid;
       -- 段階3: 仕入れ品番は1階 external_code に書かず、作る汎用売り方の part_number に入れる。
+      -- 表示名は確認画面の入力があれば優先、無ければ品名(v_name)。空では登録しない。
       INSERT INTO public.parts_inventory
-        (user_id, name, unit, supplier, cost_price, stock_quantity, track_stock, display_order)
+        (user_id, name, display_name, unit, supplier, cost_price, stock_quantity, track_stock, display_order)
       VALUES
-        (v_uid, v_name, NULLIF(btrim(coalesce(v_line->>'unit','')),''),
+        (v_uid, v_name,
+         coalesce(nullif(btrim(coalesce(v_line->>'display_name','')),''), v_name),
+         NULLIF(btrim(coalesce(v_line->>'unit','')),''),
          NULLIF(btrim(coalesce(v_line->>'supplier','')),''), coalesce(v_unit_cost, 0), v_qty, false, v_order)
       RETURNING id INTO v_new_id;
       INSERT INTO public.parts_inventory_variants
