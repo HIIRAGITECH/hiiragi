@@ -1,6 +1,5 @@
 import "server-only";
 
-import type { ColKind } from "@/lib/google/sheets";
 import { markupRateToPercent, markupPercentToRate, variantBusinessPrice } from "@/lib/parts/pricing";
 import {
   workMenuCostPrice,
@@ -49,72 +48,10 @@ export const CAT_SEP = " › ";
 export const TRACK_LABELS = { t: TRACK_TRUE, f: TRACK_FALSE };
 export const SHOW_LABELS = { t: SHOW_TRUE, f: SHOW_FALSE };
 
-export type DropdownKey =
-  | "partCatBig"
-  | "partCatMid"
-  | "partCatSmall"
-  | "workCat"
-  | "track"
-  | "show"
-  | "tax";
-
-export type FieldScope = "part" | "variant" | "menu";
-export type SheetCol = {
-  header: string;
-  kind: ColKind;
-  hidden?: boolean;
-  protected?: boolean; // 警告のみ保護（隠しID・計算列）
-  dropdown?: DropdownKey;
-  // この列が編集する canonical フィールド（DB列名）。無い＝計算/ID/表示専用。
-  field?: { scope: FieldScope; key: string; label: string };
-  id?: "partId" | "variantId" | "menuId";
-};
-
-// ── 部品タブ列スキーマ（カテゴリは 大/中/小 の3列。大だけで並べ替え・絞り込みしたい要望に対応）──
-//   3列の組み合わせから category_id を解決する（連動プルダウンはシート標準機能では不可のため取り込み時に検証）。
-export const PART_COLS: SheetCol[] = [
-  { header: "カテゴリ(大)", kind: "text", dropdown: "partCatBig" },
-  { header: "カテゴリ(中)", kind: "text", dropdown: "partCatMid" },
-  { header: "カテゴリ(小)", kind: "text", dropdown: "partCatSmall" },
-  { header: "部品名", kind: "text", field: { scope: "part", key: "name", label: "部品名" } },
-  { header: "仕入れ品番", kind: "text", field: { scope: "part", key: "external_code", label: "仕入れ品番" } },
-  { header: "原価", kind: "yen", field: { scope: "part", key: "cost_price", label: "原価" } },
-  { header: "社内品番", kind: "text", field: { scope: "variant", key: "part_number", label: "社内品番" } },
-  { header: "定価", kind: "yen", field: { scope: "variant", key: "list_price", label: "定価" } },
-  { header: "掛率(%)", kind: "percent", field: { scope: "variant", key: "markup_rate", label: "掛率" } },
-  { header: "業販価格", kind: "yen", protected: true },
-  { header: "車種", kind: "text", field: { scope: "variant", key: "vehicle_tags", label: "車種" } },
-  { header: "メーカー", kind: "text", field: { scope: "variant", key: "maker", label: "メーカー" } },
-  { header: "売り方メモ", kind: "text", field: { scope: "variant", key: "note", label: "売り方メモ" } },
-  { header: "在庫数", kind: "int", protected: true },
-  { header: "確保数", kind: "int", protected: true },
-  { header: "在庫を追跡", kind: "text", dropdown: "track", field: { scope: "part", key: "track_stock", label: "在庫を追跡" } },
-  { header: "発注点", kind: "int", field: { scope: "part", key: "reorder_point", label: "発注点" } },
-  { header: "仕入先", kind: "text", field: { scope: "part", key: "supplier", label: "仕入先" } },
-  { header: "単位", kind: "text", field: { scope: "part", key: "unit", label: "単位" } },
-  { header: "明細に出す", kind: "text", dropdown: "show", field: { scope: "part", key: "show_in_detail", label: "明細に出す" } },
-  { header: "部品メモ", kind: "text", field: { scope: "part", key: "memo", label: "部品メモ" } },
-  { header: "部品ID", kind: "text", hidden: true, protected: true, id: "partId" },
-  { header: "売り方ID", kind: "text", hidden: true, protected: true, id: "variantId" },
-  { header: "部品の更新日時", kind: "text", hidden: true, protected: true },
-  { header: "売り方の更新日時", kind: "text", hidden: true, protected: true },
-];
-
-// ── 作業メニュータブ列スキーマ ──
-// 紐づく部品名は現行アプリの編集画面で変更できない（updateWorkMenu が linked_part_id を常に null 化）。
-// よって取り込み対象にせず、表示専用＝警告のみ保護にする（DECISIONS 2026-11-28 第2段の注記参照）。
-export const MENU_COLS: SheetCol[] = [
-  { header: "カテゴリ", kind: "text", dropdown: "workCat", field: { scope: "menu", key: "item_category_id", label: "カテゴリ" } },
-  { header: "メニュー名", kind: "text", field: { scope: "menu", key: "work_name", label: "メニュー名" } },
-  { header: "売値", kind: "yen", field: { scope: "menu", key: "default_unit_price", label: "売値" } },
-  { header: "原価", kind: "yen", field: { scope: "menu", key: "labor_cost_price", label: "原価" } },
-  { header: "粗利", kind: "yen", protected: true },
-  { header: "掛率(%)", kind: "percent", field: { scope: "menu", key: "markup_rate", label: "掛率" } },
-  { header: "税区分", kind: "text", dropdown: "tax", field: { scope: "menu", key: "tax_category", label: "税区分" } },
-  { header: "紐づく部品名", kind: "text", protected: true },
-  { header: "メニューID", kind: "text", hidden: true, protected: true, id: "menuId" },
-  { header: "更新日時", kind: "text", hidden: true, protected: true },
-];
+// 列スキーマは pure モジュール（price-sheet-schema）に集約し、ここからは再エクスポートするだけ。
+// 書き出し（sheets.ts）と検査スクリプトが同じ定義を使う＝仕様と実装のズレを防ぐ。
+export { PART_COLS, MENU_COLS } from "@/lib/google/price-sheet-schema";
+export type { SheetCol, DropdownKey } from "@/lib/google/price-sheet-schema";
 
 // ============================================================
 // カテゴリ索引（part_categories ＝ 最大3階層の自己参照ツリー）

@@ -2,6 +2,17 @@ import "server-only";
 
 import { google, type sheets_v4 } from "googleapis";
 import { getAuthorizedClient } from "@/lib/google/drive";
+import {
+  APP_PROTECT_COL_DESC,
+  APP_PROTECT_HIDDEN_DESC,
+  APP_PROTECT_MARKER,
+  APP_PROTECT_WHOLE_DESC,
+  buildColumnFormatRequests,
+  numberPattern,
+  type ColKind,
+} from "@/lib/google/price-sheet-schema";
+
+export type { ColKind };
 
 // 金額表/部品マスターの Google スプレッドシート書き出し（アプリ→シートの一方向）の共有ヘルパー。
 // server-only。Drive/Sheets 認証は既存の getAuthorizedClient() を再利用し、OAuth スコープは
@@ -146,7 +157,6 @@ export async function findOrCreatePriceSheet(
 }
 
 // ── タブ書き込みの共通型 ───────────────────────────────────────────────
-export type ColKind = "text" | "yen" | "percent" | "int";
 export type Column = {
   header: string;
   kind: ColKind;
@@ -169,10 +179,11 @@ export function colA1(index: number): string {
   return s;
 }
 
+type ProtRange = { id: number; description: string };
 type SheetMeta = {
   sheetId: number;
   title: string;
-  protectedRangeIds: number[];
+  protectedRanges: ProtRange[];
 };
 
 async function loadSheetMeta(
@@ -182,26 +193,34 @@ async function loadSheetMeta(
   const res = await sheets.spreadsheets.get({
     spreadsheetId,
     fields:
-      "sheets(properties(sheetId,title),protectedRanges(protectedRangeId))",
+      "sheets(properties(sheetId,title),protectedRanges(protectedRangeId,description))",
   });
   return (res.data.sheets ?? []).map((s) => ({
     sheetId: s.properties?.sheetId as number,
     title: s.properties?.title as string,
-    protectedRangeIds: (s.protectedRanges ?? [])
-      .map((p) => p.protectedRangeId)
-      .filter((x): x is number => typeof x === "number"),
+    protectedRanges: (s.protectedRanges ?? [])
+      .filter((p) => typeof p.protectedRangeId === "number")
+      .map((p) => ({ id: p.protectedRangeId as number, description: p.description ?? "" })),
   }));
 }
 
-// タブを名前で確保（無ければ作成）して sheetId を返す。
+// アプリが付けた保護だけを削除するリクエスト（description に目印を含むもの）。
+// ユーザーが自分で付けた保護（目印なし）は残す。
+function deleteAppProtections(self: SheetMeta | undefined): sheets_v4.Schema$Request[] {
+  return (self?.protectedRanges ?? [])
+    .filter((p) => p.description.includes(APP_PROTECT_MARKER))
+    .map((p) => ({ deleteProtectedRange: { protectedRangeId: p.id } }));
+}
+
+// タブを名前で確保（無ければ作成）して sheetId と「今回作成したか」を返す。
 async function ensureSheet(
   sheets: sheets_v4.Sheets,
   spreadsheetId: string,
   title: string,
   meta: SheetMeta[],
-): Promise<{ sheetId: number; meta: SheetMeta[] }> {
+): Promise<{ sheetId: number; created: boolean; meta: SheetMeta[] }> {
   const found = meta.find((m) => m.title === title);
-  if (found) return { sheetId: found.sheetId, meta };
+  if (found) return { sheetId: found.sheetId, created: false, meta };
   await sheets.spreadsheets.batchUpdate({
     spreadsheetId,
     requestBody: {
@@ -211,19 +230,7 @@ async function ensureSheet(
   const next = await loadSheetMeta(sheets, spreadsheetId);
   const created = next.find((m) => m.title === title);
   if (!created) throw new Error(`タブ「${title}」の作成に失敗しました。`);
-  return { sheetId: created.sheetId, meta: next };
-}
-
-function numberPattern(kind: ColKind): string | null {
-  switch (kind) {
-    case "yen":
-    case "int":
-      return "#,##0";
-    case "percent":
-      return "0.#"; // 掛率は％数値（80 / 95.5）として書き、小数1桁まで表示
-    default:
-      return null;
-  }
+  return { sheetId: created.sheetId, created: true, meta: next };
 }
 
 // 管理タブを「まるごと書き直す」。既存値をクリアしてから header + rows を書き、
@@ -280,10 +287,12 @@ export async function writeManagedTab(
   // ③ 体裁・隠し列・保護を batchUpdate でまとめて適用。
   const requests: sheets_v4.Schema$Request[] = [];
 
-  // 既存の保護を外してから付け直す（重複を避ける）。
-  for (const pid of self?.protectedRangeIds ?? []) {
-    requests.push({ deleteProtectedRange: { protectedRangeId: pid } });
-  }
+  // アプリが付けた保護だけ外してから付け直す（ユーザーが付けた保護は残す）。
+  requests.push(...deleteAppProtections(self));
+
+  // 前回レイアウトのデータ入力規則が（列がずれて）残るのを防ぐため、タブ全体の入力規則を一旦すべて消す。
+  // ※ 値は上の values.clear で消去済み。ここでプルダウンの残骸も掃除してから付け直す。
+  requests.push({ setDataValidation: { range: { sheetId } } });
 
   // 1行目（見出し）固定。
   const frozenRowCount = freezeHeaderRow ? headerRowIndex + 1 : 0;
@@ -295,125 +304,42 @@ export async function writeManagedTab(
   });
 
   if (columns) {
-    // 見出し行を太字＋背景色。
-    requests.push({
-      repeatCell: {
-        range: {
-          sheetId,
-          startRowIndex: headerRowIndex,
-          endRowIndex: headerRowIndex + 1,
-          startColumnIndex: 0,
-          endColumnIndex: columns.length,
-        },
-        cell: {
-          userEnteredFormat: {
-            textFormat: { bold: true },
-            backgroundColor: { red: 0.95, green: 0.95, blue: 0.92 },
-          },
-        },
-        fields: "userEnteredFormat(textFormat,backgroundColor)",
-      },
-    });
-
-    const dataStart = headerRowIndex + 1;
-    const dataEnd = dataStart + rows.length;
-
-    // 金額・数量・掛率の数値フォーマット。
-    columns.forEach((c, i) => {
-      const pat = numberPattern(c.kind);
-      if (!pat || dataEnd <= dataStart) return;
+    // 見出しの太字・背景色は「見た目」。タブを新しく作ったときだけ設定し、
+    // 毎回の「最新にする」ではユーザーの書式調整を上書きしない。
+    if (ensured.created) {
       requests.push({
         repeatCell: {
           range: {
             sheetId,
-            startRowIndex: dataStart,
-            endRowIndex: dataEnd,
-            startColumnIndex: i,
-            endColumnIndex: i + 1,
+            startRowIndex: headerRowIndex,
+            endRowIndex: headerRowIndex + 1,
+            startColumnIndex: 0,
+            endColumnIndex: columns.length,
           },
           cell: {
             userEnteredFormat: {
-              numberFormat: { type: "NUMBER", pattern: pat },
+              textFormat: { bold: true },
+              backgroundColor: { red: 0.95, green: 0.95, blue: 0.92 },
             },
           },
-          fields: "userEnteredFormat.numberFormat",
+          fields: "userEnteredFormat(textFormat,backgroundColor)",
         },
-      });
-    });
-
-    // 隠し列はいったん全列を表示に戻してから、指定列だけ非表示にする。
-    requests.push({
-      updateDimensionProperties: {
-        range: {
-          sheetId,
-          dimension: "COLUMNS",
-          startIndex: 0,
-          endIndex: columns.length,
-        },
-        properties: { hiddenByUser: false },
-        fields: "hiddenByUser",
-      },
-    });
-    columns.forEach((c, i) => {
-      if (!c.hidden) return;
-      requests.push({
-        updateDimensionProperties: {
-          range: {
-            sheetId,
-            dimension: "COLUMNS",
-            startIndex: i,
-            endIndex: i + 1,
-          },
-          properties: { hiddenByUser: true },
-          fields: "hiddenByUser",
-        },
-      });
-    });
-
-    const dataStart2 = headerRowIndex + 1;
-    const dataEnd2 = dataStart2 + rows.length;
-
-    // 第2段: ドロップダウン（データの入力規則）をデータ行に設定。
-    //   ONE_OF_RANGE で _リスト のレンジを参照。strict=false＝範囲外も警告止まりで許容。
-    if (dataEnd2 > dataStart2) {
-      columns.forEach((c, i) => {
-        if (!c.dropdownRange) return;
-        requests.push({
-          setDataValidation: {
-            range: {
-              sheetId,
-              startRowIndex: dataStart2,
-              endRowIndex: dataEnd2,
-              startColumnIndex: i,
-              endColumnIndex: i + 1,
-            },
-            rule: {
-              condition: {
-                type: "ONE_OF_RANGE",
-                values: [{ userEnteredValue: `=${c.dropdownRange}` }],
-              },
-              showCustomUi: true,
-              strict: false,
-            },
-          },
-        });
       });
     }
 
-    // 第2段: 隠しID列・計算列だけを「警告のみ」保護（タブ全体は保護しない）。
-    columns.forEach((c, i) => {
-      if (!c.protected) return;
-      requests.push({
-        addProtectedRange: {
-          protectedRange: {
-            range: { sheetId, startColumnIndex: i, endColumnIndex: i + 1 },
-            warningOnly: true,
-            description:
-              "この列はHIIRAGIアプリが計算・管理します（手で直しても取り込まれません）。",
-          },
-        },
-      });
-    });
+    const dataStart = headerRowIndex + 1;
+    const dataEnd = dataStart + rows.length;
+
+    // 表示形式・ドロップダウン・隠し列・列保護は共有の純関数から生成（仕様＝実装を一致させズレ残りを防ぐ）。
+    requests.push(
+      ...(buildColumnFormatRequests(
+        sheetId,
+        dataStart,
+        dataEnd,
+        columns,
+        APP_PROTECT_COL_DESC,
+      ) as unknown as sheets_v4.Schema$Request[]),
+    );
   }
 
   // 「説明」タブは全面「警告のみ」保護。
@@ -423,8 +349,7 @@ export async function writeManagedTab(
         protectedRange: {
           range: { sheetId },
           warningOnly: true,
-          description:
-            "このタブはHIIRAGIアプリが「スプレッドシートを最新にする」で上書きします。手で直しても次回上書きされます。",
+          description: APP_PROTECT_WHOLE_DESC,
         },
       },
     });
@@ -625,9 +550,9 @@ export async function writeHiddenTab(
   });
 
   const requests: sheets_v4.Schema$Request[] = [];
-  for (const pid of self?.protectedRangeIds ?? []) {
-    requests.push({ deleteProtectedRange: { protectedRangeId: pid } });
-  }
+  // アプリが付けた保護だけ外して付け直す。古い入力規則が残らないよう全消去もしておく。
+  requests.push(...deleteAppProtections(self));
+  requests.push({ setDataValidation: { range: { sheetId } } });
   requests.push({
     updateSheetProperties: {
       properties: { sheetId, hidden: true },
@@ -639,7 +564,7 @@ export async function writeHiddenTab(
       protectedRange: {
         range: { sheetId },
         warningOnly: true,
-        description: "HIIRAGIアプリの内部データです（編集しないでください）。",
+        description: APP_PROTECT_HIDDEN_DESC,
       },
     },
   });

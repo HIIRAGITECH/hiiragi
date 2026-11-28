@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "check:sheets": "node scripts/check-price-sheet-schema.ts"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
