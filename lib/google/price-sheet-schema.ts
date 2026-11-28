@@ -37,8 +37,9 @@ export const PART_COLS: SheetCol[] = [
   { header: "管理名", kind: "text", field: { scope: "part", key: "name", label: "管理名" } },
   { header: "表示名", kind: "text", field: { scope: "part", key: "display_name", label: "表示名" } },
   { header: "寸法", kind: "text", field: { scope: "part", key: "dimension", label: "寸法" } },
-  { header: "原価", kind: "yen", field: { scope: "part", key: "cost_price", label: "原価" } },
+  { header: "原価", kind: "yen", protected: true }, // 段階4: 仕入れ値の最安値で自動（表示専用）
   { header: "仕入れ品番", kind: "text", field: { scope: "variant", key: "part_number", label: "仕入れ品番" } },
+  { header: "仕入れ値", kind: "yen", field: { scope: "variant", key: "cost_price", label: "仕入れ値" } },
   { header: "定価", kind: "yen", field: { scope: "variant", key: "list_price", label: "定価" } },
   { header: "掛率(%)", kind: "percent", field: { scope: "variant", key: "markup_rate", label: "掛率" } },
   { header: "業販価格", kind: "yen", protected: true },

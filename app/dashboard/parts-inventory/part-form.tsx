@@ -64,23 +64,9 @@ export default function PartForm({
     setDisplayFollows(false); // 手で編集したら追従停止
   }
 
-  // 原価未入力での保存は、粗利計算が 0 になる影響が大きいので確認ダイアログを挟む。
-  // OK なら通常通り form action が走り、server action 側の pickNumber が 0 に正規化する。
-  function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
-    const fd = new FormData(e.currentTarget);
-    const costPriceStr = String(fd.get("cost_price") ?? "").trim();
-    if (costPriceStr === "") {
-      const ok = confirm(
-        "原価が空欄ですが、このまま保存してよろしいですか？\n（粗利計算上は 0 として扱われます）",
-      );
-      if (!ok) {
-        e.preventDefault();
-      }
-    }
-  }
-
+  // 段階4: 原価は売り方の仕入れ値の最安値で自動決定。フォームでは編集しない（確認ダイアログも不要）。
   return (
-    <form action={formAction} onSubmit={handleSubmit} className="wos-card space-y-5">
+    <form action={formAction} className="wos-card space-y-5">
       <div className="grid gap-5 sm:grid-cols-2">
         <div>
           <label htmlFor="display_name" className="wos-label">
@@ -151,21 +137,12 @@ export default function PartForm({
           旧 external_code は編集欄を廃止（値はDBに残す）。 */}
       <div className="grid gap-5 sm:grid-cols-2">
         <div>
-          <label htmlFor="cost_price" className="wos-label">
-            原価（仕入値）
-          </label>
-          <input
-            id="cost_price"
-            name="cost_price"
-            type="number"
-            min={0}
-            step={1}
-            defaultValue={initial?.cost_price ?? 0}
-            placeholder="—"
-            className="wos-input text-right"
-          />
+          <span className="wos-label">原価（自動：仕入れ値の最安値）</span>
+          <div className="bg-[var(--color-cream)] border border-[var(--color-line)] px-3 py-2 text-right text-sm text-[var(--color-ink-soft)]">
+            {initial ? `¥${Number(initial.cost_price ?? 0).toLocaleString("ja-JP")}` : "—"}
+          </div>
           <p className="mt-1 text-xs text-[var(--color-ink-light)]">
-            空欄でも保存できますが、粗利計算では 0 として扱われます。
+            価格カードの「仕入れ値」の最安値が自動で原価になります。ここでは編集できません。
           </p>
         </div>
       </div>

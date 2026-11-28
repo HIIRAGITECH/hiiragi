@@ -147,7 +147,6 @@ export const PART_FIELD_LABELS: Record<string, string> = {
   name: "管理名",
   display_name: "表示名",
   dimension: "寸法",
-  cost_price: "原価",
   category_id: "カテゴリ",
   track_stock: "在庫を追跡",
   reorder_point: "発注点",
@@ -158,6 +157,7 @@ export const PART_FIELD_LABELS: Record<string, string> = {
 };
 export const VARIANT_FIELD_LABELS: Record<string, string> = {
   part_number: "仕入れ品番",
+  cost_price: "仕入れ値",
   list_price: "定価",
   markup_rate: "掛率",
   vehicle_tags: "車種",
@@ -191,6 +191,7 @@ export function canonPartFromDb(p: PartsInventory): Canon {
 export function canonVariantFromDb(v: PartsInventoryVariant): Canon {
   return {
     part_number: v.part_number,
+    cost_price: v.cost_price == null ? null : Number(v.cost_price),
     list_price: v.list_price == null ? null : Number(v.list_price),
     markup_rate: v.markup_rate == null ? null : Number(v.markup_rate),
     vehicle_tags: v.vehicle_tags ?? [],
@@ -303,8 +304,9 @@ export function partRowCells(
     p.name, // 管理名
     p.display_name ?? "", // 表示名
     p.dimension ?? "", // 寸法
-    Number(p.cost_price), // 原価
+    Number(p.cost_price), // 原価（自動・表示専用）
     v?.part_number ?? "", // 仕入れ品番（2階）
+    v?.cost_price ?? null, // 仕入れ値（2階）
     v?.list_price ?? null,
     v ? markupRateToPercent(v.markup_rate) : null,
     v ? variantBusinessPrice(v.list_price, v.markup_rate) : null,
@@ -388,9 +390,7 @@ export function parsePartRow(
     }
   }
 
-  const costNum = parseSheetNumber(g("原価"));
-  const cost_price = costNum != null && costNum >= 0 ? costNum : 0;
-
+  // 段階4: 原価(1階)はシートから取り込まない（仕入れ値の最安値で自動）。
   const trackRaw = g("在庫を追跡").trim();
   let track_stock = false;
   if (trackRaw !== "") {
@@ -414,7 +414,6 @@ export function parsePartRow(
     name: name ?? "",
     display_name: cleanText(g("表示名")),
     dimension: cleanText(g("寸法")),
-    cost_price,
     category_id,
     track_stock,
     reorder_point,
@@ -431,8 +430,10 @@ export function parsePartRow(
   // 段階3: 仕入れ品番(=part_number)は 2階の「仕入れ品番」列から読む。
   // 旧レイアウト（1階「仕入れ品番」＋2階「品番」）のシートでは「品番」列が part_number。
   // 新レイアウトには「品番」列が無いので、「品番」があれば旧＝そちらを、無ければ「仕入れ品番」を使う。
+  const costNum = parseSheetNumber(g("仕入れ値"));
   const variant: Canon = {
     part_number: cleanText(col.has("品番") ? g("品番") : g("仕入れ品番")),
+    cost_price: costNum != null && costNum >= 0 ? costNum : null,
     list_price,
     markup_rate,
     vehicle_tags: parseVehicleTags(g("車種")),
@@ -444,6 +445,7 @@ export function parsePartRow(
   const hasVariant =
     variantId !== "" ||
     variant.part_number != null ||
+    variant.cost_price != null ||
     variant.list_price != null ||
     variant.markup_rate != null ||
     (variant.vehicle_tags as string[]).length > 0 ||
@@ -946,7 +948,7 @@ export function buildPlan(input: BuildPlanInput): ImportPlan {
 }
 
 function summarizePart(c: Canon): string {
-  return `${c.name} 原価${Number(c.cost_price).toLocaleString("ja-JP")}`;
+  return `${c.name}`;
 }
 function summarizeVariant(c: Canon): string {
   const tags = (c.vehicle_tags as string[]) ?? [];

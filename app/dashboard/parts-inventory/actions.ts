@@ -67,7 +67,7 @@ type PartPayload = {
   display_name: string;
   // 寸法（社内用）。任意。
   dimension: string | null;
-  cost_price: number;
+  // 段階4: 1階 cost_price は「2階 仕入れ値の最安値」でDBトリガが自動設定するため、ここでは持たない。
   show_in_detail: boolean;
   reorder_point: number;
   supplier: string | null;
@@ -89,7 +89,6 @@ function readPartPayload(formData: FormData): PartPayload | { error: string } {
     name,
     display_name,
     dimension: pickString(formData, "dimension"),
-    cost_price: pickNumber(formData, "cost_price", 0),
     show_in_detail: pickBool(formData, "show_in_detail"),
     reorder_point: pickNumber(formData, "reorder_point", 0),
     supplier: pickString(formData, "supplier"),
@@ -187,6 +186,7 @@ export async function createPart(
           user_id: user.id,
           part_id: inserted.id,
           part_number: d.part_number,
+          cost_price: d.cost_price,
           list_price: d.list_price,
           markup_rate: d.markup_rate,
           vehicle_tags: d.vehicle_tags,
@@ -197,6 +197,7 @@ export async function createPart(
             user_id: user.id,
             part_id: inserted.id,
             part_number: null,
+            cost_price: null,
             list_price: null,
             markup_rate: null,
             vehicle_tags: [],
@@ -212,14 +213,18 @@ export async function createPart(
     };
   }
 
-  // 初期在庫があれば履歴を残す（cost_price を unit_cost として記録）。
+  // 初期在庫があれば履歴を残す。unit_cost は売り方の仕入れ値の最安値（無ければ null）。
   if (initial_stock > 0) {
+    const minCardCost = desired.reduce<number | null>(
+      (m, d) => (d.cost_price != null ? (m == null ? d.cost_price : Math.min(m, d.cost_price)) : m),
+      null,
+    );
     await supabase.from("stock_movements").insert({
       user_id: user.id,
       part_id: inserted.id,
       movement_type: "in" satisfies MovementType,
       quantity: initial_stock,
-      unit_cost: result.cost_price,
+      unit_cost: minCardCost,
       memo: "初期在庫",
     });
   }
@@ -264,6 +269,8 @@ export async function updatePart(
 type DesiredCard = {
   id: string | null;
   part_number: string | null;
+  // 仕入れ値（段階4）。1階 cost_price はこの最安値で自動決定（DBトリガ）。
+  cost_price: number | null;
   list_price: number | null;
   markup_rate: number | null;
   vehicle_tags: string[];
@@ -287,6 +294,7 @@ function parseDesiredCards(formData: FormData): DesiredCard[] | { error: string 
   return keys.map((k) => ({
     id: pickString(formData, `card_${k}_id`),
     part_number: pickString(formData, `card_${k}_part_number`),
+    cost_price: pickNullableNumber(formData, `card_${k}_cost_price`),
     list_price: pickNullableNumber(formData, `card_${k}_list_price`),
     markup_rate: pickNullableNumber(formData, `card_${k}_markup_rate`),
     vehicle_tags: pickStringArray(formData, `card_${k}_vehicle_tags`),
@@ -385,6 +393,7 @@ export async function updatePartAndVariants(
     const d = desired[i];
     const fields = {
       part_number: d.part_number,
+      cost_price: d.cost_price,
       list_price: d.list_price,
       markup_rate: d.markup_rate,
       vehicle_tags: d.vehicle_tags,
@@ -504,7 +513,7 @@ export async function duplicatePart(formData: FormData) {
   if (inserted?.id) {
     const { data: srcVariants } = await supabase
       .from("parts_inventory_variants")
-      .select("part_number, list_price, vehicle_tags, markup_rate, maker, note, display_order")
+      .select("part_number, cost_price, list_price, vehicle_tags, markup_rate, maker, note, display_order")
       .eq("part_id", id)
       .eq("user_id", user.id)
       .is("deleted_at", null);

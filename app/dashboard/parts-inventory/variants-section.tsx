@@ -130,6 +130,25 @@ function PriceCard({ slot, onRemove }: { slot: Slot; onRemove: () => void }) {
         />
       </div>
 
+      <div>
+        <label className="wos-label">
+          仕入れ値{" "}
+          <span className="text-xs text-[var(--color-ink-light)]">
+            （買値。部品の原価は全売り方の最安値が自動で入ります）
+          </span>
+        </label>
+        <input
+          name={`${prefix}cost_price`}
+          type="number"
+          min={0}
+          step={1}
+          inputMode="numeric"
+          defaultValue={v?.cost_price ?? ""}
+          className="wos-input text-right"
+          placeholder="—"
+        />
+      </div>
+
       <PriceMarkupGroup
         namePrefix={prefix}
         initialListPrice={v?.list_price ?? null}
