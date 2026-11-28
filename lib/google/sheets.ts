@@ -23,6 +23,12 @@ export const MANAGED_TABS = {
   workMenus: "作業メニュー",
 } as const;
 
+// 第2段で追加する非表示タブ。
+//   _控え = 書き出し時点の値のスナップショット（3者比較の base）。JSON を A1 に1セルで保持。
+//   _リスト = ドロップダウン（データの入力規則）の選択肢ソース。
+export const BACKUP_TAB = "_控え";
+export const LIST_TAB = "_リスト";
+
 // GCP プロジェクトで Google Sheets API が未有効化のときに投げる専用エラー。
 // 画面にはこの message をそのまま日本語で出す。
 export class SheetsApiDisabledError extends Error {
@@ -141,8 +147,27 @@ export async function findOrCreatePriceSheet(
 
 // ── タブ書き込みの共通型 ───────────────────────────────────────────────
 export type ColKind = "text" | "yen" | "percent" | "int";
-export type Column = { header: string; kind: ColKind; hidden?: boolean };
+export type Column = {
+  header: string;
+  kind: ColKind;
+  hidden?: boolean;
+  // 第2段: この列だけ「警告のみ」保護する（隠しID・計算列）。
+  protected?: boolean;
+  // 第2段: この列にドロップダウンを付ける。値は _リスト のレンジ参照（例 "_リスト!$A$2:$A$3"）。
+  dropdownRange?: string;
+};
 export type CellValue = string | number | null;
+
+// 0始まり列インデックス → A1 列名（0→A, 25→Z, 26→AA ...）。_リスト のレンジ組み立て用。
+export function colA1(index: number): string {
+  let n = index;
+  let s = "";
+  do {
+    s = String.fromCharCode(65 + (n % 26)) + s;
+    n = Math.floor(n / 26) - 1;
+  } while (n >= 0);
+  return s;
+}
 
 type SheetMeta = {
   sheetId: number;
@@ -213,7 +238,8 @@ export async function writeManagedTab(
     columns?: Column[];
     rows?: CellValue[][];
     freezeHeaderRow?: boolean;
-    protect?: boolean;
+    // タブ全体を警告のみ保護（「説明」タブ用）。
+    protectWholeSheet?: boolean;
   },
 ): Promise<void> {
   const {
@@ -222,7 +248,7 @@ export async function writeManagedTab(
     columns,
     rows = [],
     freezeHeaderRow = false,
-    protect = false,
+    protectWholeSheet = false,
   } = opts;
 
   let meta = await loadSheetMeta(sheets, spreadsheetId);
@@ -343,10 +369,55 @@ export async function writeManagedTab(
         },
       });
     });
+
+    const dataStart2 = headerRowIndex + 1;
+    const dataEnd2 = dataStart2 + rows.length;
+
+    // 第2段: ドロップダウン（データの入力規則）をデータ行に設定。
+    //   ONE_OF_RANGE で _リスト のレンジを参照。strict=false＝範囲外も警告止まりで許容。
+    if (dataEnd2 > dataStart2) {
+      columns.forEach((c, i) => {
+        if (!c.dropdownRange) return;
+        requests.push({
+          setDataValidation: {
+            range: {
+              sheetId,
+              startRowIndex: dataStart2,
+              endRowIndex: dataEnd2,
+              startColumnIndex: i,
+              endColumnIndex: i + 1,
+            },
+            rule: {
+              condition: {
+                type: "ONE_OF_RANGE",
+                values: [{ userEnteredValue: `=${c.dropdownRange}` }],
+              },
+              showCustomUi: true,
+              strict: false,
+            },
+          },
+        });
+      });
+    }
+
+    // 第2段: 隠しID列・計算列だけを「警告のみ」保護（タブ全体は保護しない）。
+    columns.forEach((c, i) => {
+      if (!c.protected) return;
+      requests.push({
+        addProtectedRange: {
+          protectedRange: {
+            range: { sheetId, startColumnIndex: i, endColumnIndex: i + 1 },
+            warningOnly: true,
+            description:
+              "この列はHIIRAGIアプリが計算・管理します（手で直しても取り込まれません）。",
+          },
+        },
+      });
+    });
   }
 
-  // 全面「警告のみ」保護（編集はできるが「アプリが上書きします」と警告が出る）。
-  if (protect) {
+  // 「説明」タブは全面「警告のみ」保護。
+  if (protectWholeSheet) {
     requests.push({
       addProtectedRange: {
         protectedRange: {
@@ -478,4 +549,100 @@ export async function writeTableToSheet(
     spreadsheetId,
     requestBody: { requests },
   });
+}
+
+// ── 第2段: 取り込み・控え・リスト用の追加ヘルパー ──────────────────────
+
+// 目印付きスプレッドシートを「探すだけ」（作らない）。無ければ null。
+export async function findPriceSheet(
+  drive: ReturnType<typeof google.drive>,
+): Promise<{ spreadsheetId: string; url: string; multiple: boolean } | null> {
+  const list = await drive.files.list({
+    q:
+      `appProperties has { key='${APP_PROP_KEY}' and value='${APP_PROP_VALUE}' } ` +
+      `and mimeType='application/vnd.google-apps.spreadsheet' and trashed=false`,
+    fields: "files(id, name, modifiedTime, webViewLink)",
+    orderBy: "modifiedTime desc",
+    spaces: "drive",
+    pageSize: 100,
+  });
+  const files = list.data.files ?? [];
+  if (files.length === 0) return null;
+  const f = files[0];
+  return {
+    spreadsheetId: f.id as string,
+    url: f.webViewLink ?? `https://docs.google.com/spreadsheets/d/${f.id}/edit`,
+    multiple: files.length >= 2,
+  };
+}
+
+export async function listTabTitles(
+  sheets: sheets_v4.Sheets,
+  spreadsheetId: string,
+): Promise<string[]> {
+  const res = await sheets.spreadsheets.get({
+    spreadsheetId,
+    fields: "sheets(properties(title))",
+  });
+  return (res.data.sheets ?? []).map((s) => s.properties?.title as string);
+}
+
+// タブの全値を string[][] で読む（存在しなければ []）。列ズレを避けるため値は文字列のまま返す。
+export async function readTabValues(
+  sheets: sheets_v4.Sheets,
+  spreadsheetId: string,
+  title: string,
+): Promise<string[][]> {
+  const titles = await listTabTitles(sheets, spreadsheetId);
+  if (!titles.includes(title)) return [];
+  const res = await sheets.spreadsheets.values.get({
+    spreadsheetId,
+    range: `'${title}'`,
+    valueRenderOption: "UNFORMATTED_VALUE",
+  });
+  const rows = (res.data.values ?? []) as unknown[][];
+  return rows.map((r) => r.map((c) => (c == null ? "" : String(c))));
+}
+
+// 非表示タブ（_控え・_リスト）を確保して値を書く。シートを非表示にし、全面「警告のみ」保護する。
+export async function writeHiddenTab(
+  sheets: sheets_v4.Sheets,
+  spreadsheetId: string,
+  title: string,
+  values: CellValue[][],
+): Promise<number> {
+  const meta = await loadSheetMeta(sheets, spreadsheetId);
+  const ensured = await ensureSheet(sheets, spreadsheetId, title, meta);
+  const sheetId = ensured.sheetId;
+  const self = ensured.meta.find((m) => m.sheetId === sheetId);
+
+  await sheets.spreadsheets.values.clear({ spreadsheetId, range: `'${title}'` });
+  await sheets.spreadsheets.values.update({
+    spreadsheetId,
+    range: `'${title}'!A1`,
+    valueInputOption: "RAW",
+    requestBody: { values: values as (string | number)[][] },
+  });
+
+  const requests: sheets_v4.Schema$Request[] = [];
+  for (const pid of self?.protectedRangeIds ?? []) {
+    requests.push({ deleteProtectedRange: { protectedRangeId: pid } });
+  }
+  requests.push({
+    updateSheetProperties: {
+      properties: { sheetId, hidden: true },
+      fields: "hidden",
+    },
+  });
+  requests.push({
+    addProtectedRange: {
+      protectedRange: {
+        range: { sheetId },
+        warningOnly: true,
+        description: "HIIRAGIアプリの内部データです（編集しないでください）。",
+      },
+    },
+  });
+  await sheets.spreadsheets.batchUpdate({ spreadsheetId, requestBody: { requests } });
+  return sheetId;
 }
