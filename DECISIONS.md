@@ -32,7 +32,8 @@
 
 ## 1. 現状スナップショット（常に最新を保つ）
 
-最終更新: 2026-11-29（**部品マスター見直し 段階3＝仕入れ品番を 1階 external_code → 2階 part_number へ**・**prod DB 適用済み（20261130000000・台帳登録済み）／本番反映／実機未検証・顧客露出なし**＝バックフィル（テナント ef2412c7… 限定・idempotent）で A15=汎用/単一の売り方へ ext を移す・B1=既に同番号で何もしない・C4=汎用無しは汎用を1行追加/汎用有り(銅ワッシャー)は memo 退避・D1=空。`external_code` の値は残すが**画面・照合から外す**。照合は**2階 part_number**（有効部品の有効売り方のみ・番号がある行は名前照合しない）。貼り付け入庫・部品フォーム・一覧・受注明細検索を 2階に切替、金額表シートは仕入れ品番を2階1列に（旧「品番」列廃止）、旧レイアウトのシートは取り込み停止→「最新にする」。`commit_paste_stock_in`/`commit_sheet_import` も 2階 part_number に（external_code を書かない）。貼り付け入庫の新規登録の display_name 漏れも修正。詳細は§4 2026-11-29（段階3）。
+最終更新: 2026-11-29（**部品マスター見直し 段階4＝原価＝仕入れ値の最安値を自動**・**prod DB 適用済み（20261201000000・台帳登録済み）／本番反映／実機未検証・顧客露出なし**＝1階 `parts_inventory.cost_price`（原価）を**手入力廃止**し、有効な売り方（2階）の `cost_price`（仕入れ値）の**最小値をDBトリガで自動計算**。`app_recompute_part_cost`＋`app_variants_recompute_cost` を variants の INSERT/DELETE/`UPDATE OF cost_price,deleted_at,part_id` に張る（part_id 変更時は新旧両方・SECURITY INVOKER・在庫列更新では発火しない・ループしない）。**仕入れ値が全NULLの部品は1階を触らない**（現行値を残す＝0 にしない）。バックフィル（テナント ef2412c7… 限定・idempotent）は `cost_price>0` の部品のみ移行先売り方（part_number一致→汎用→先頭）の仕入れ値NULLに1階原価を入れ、結果1階＝最小値＝元の値（**原価不変**を検証DO$$で担保）、**原価0円は対象外**。`commit_paste_stock_in`＝既存は照合した売り方（`variant_id`）の仕入れ値を更新・新規は売り方に単価（**1階は書かない**）。`commit_sheet_import`＝parts 許可リストから cost_price を外し variants に追加。部品フォームは原価入力廃止→「原価（自動）」表示＋仕入れ値入力、一覧は売り方行に「仕入れ値 ¥○○」＋**最安★**、金額表シートは「仕入れ値」列追加・「原価」列は表示専用（自動・保護）。1階原価を手で書く経路は全廃。詳細は§4 2026-11-29（段階4）。
+※前回 2026-11-29（**部品マスター見直し 段階3＝仕入れ品番を 1階 external_code → 2階 part_number へ**・**prod DB 適用済み（20261130000000・台帳登録済み）／本番反映／実機未検証・顧客露出なし**＝バックフィル（テナント ef2412c7… 限定・idempotent）で A15=汎用/単一の売り方へ ext を移す・B1=既に同番号で何もしない・C4=汎用無しは汎用を1行追加/汎用有り(銅ワッシャー)は memo 退避・D1=空。`external_code` の値は残すが**画面・照合から外す**。照合は**2階 part_number**（有効部品の有効売り方のみ・番号がある行は名前照合しない）。貼り付け入庫・部品フォーム・一覧・受注明細検索を 2階に切替、金額表シートは仕入れ品番を2階1列に（旧「品番」列廃止）、旧レイアウトのシートは取り込み停止→「最新にする」。`commit_paste_stock_in`/`commit_sheet_import` も 2階 part_number に（external_code を書かない）。貼り付け入庫の新規登録の display_name 漏れも修正。詳細は§4 2026-11-29（段階3）。
 ※前回 2026-11-29（**部品マスター見直し 段階1+2＝列追加＋社内品番の自動採番**・**prod DB 適用済み（20261129000000・台帳登録済み）／本番反映／実機未検証・顧客露出なし**＝1階 `parts_inventory` に `display_name`(表示名・必須/既存は name でバックフィル)・`dimension`(寸法・社内用) を追加、2階 `parts_inventory_variants` に `cost_price`(仕入れ値・段階4用に列のみ) を追加、`part_categories.code`(大・中の記号) を追加。**社内品番**＝`internal_code` を転用し「大記号-中記号-3桁連番（例 FF-SP-001）」を**DBトリガで自動採番**（部品のINSERT/`category_id`変更＝在庫列更新では動かない／カテゴリ記号の設定・変更で配下を振り直し／番号は再利用しない／`parts_code_counters` を `ON CONFLICT` で直列化／`(user_id,internal_code)` 一意）。カテゴリ管理に記号入力、部品フォームに表示名(必須)・寸法・社内品番(自動表示)、「部品名」→「管理名」表記、価格カードの「社内品番」→「品番」表記、金額表部品タブに社内品番(保護)/表示名/寸法 を追加し旧「社内品番」列→「品番」改称、`commit_sheet_import` に display_name/dimension を許可リスト追加（internal_code は書かせない）。受注明細・PDF・マイページ・在庫RPCは不触。詳細は§4 2026-11-29。
 ※前回 2026-11-28（**金額表 Google スプレッドシート連携 第2段＝シート→アプリの一括反映**・**prod DB 適用済み（commit_sheet_import・台帳登録済み）／本番反映／実機未検証**＝シートで編集した部品マスター・作業メニューを、確認画面（控え/シート/アプリの今の**3者比較**）を経て**アプリへ一括取り込み**する。書き出し時に非表示タブ `_控え`（1行=1件のスナップショット＝比較の base）と `_リスト`（ドロップダウン）を作り、部品/作業メニュータブは**隠しID・計算列のみ警告保護**に変更。取り込みは `loadImportPlan`（読むだけ）→確認画面でグループ表示（①要確認→②新規部品→③売り方追加→④新規メニュー→⑤変更あり→⑥変更なし→⑦取り込まない）→新規RPC **`commit_sheet_import`**（SECURITY INVOKER・1トランザクション・所有者＋`deleted_at IS NULL`・**楽観ロック**・**ホワイトリスト列のみ**・**汎用売り方1枚**・在庫列/履歴は不触）。控えが読めなければ中止、シートから消えた行は削除しない。詳細は§4 2026-11-28（第2段）。第1段＝**金額表/部品マスターの書き出し（アプリ→シート一方向）**も本番反映済み＝部品マスター・作業メニューの金額表と、基準日の決算在庫を、ユーザー自身の Google ドライブのスプレッドシートへ**ボタンで書き出す**。正はアプリ・シートは見る/決算用で双方向自動同期は不採用。既存 Google 連携を再利用し **`drive.file` スコープのまま・追加なし・再同意不要**／**GCP で Sheets API 有効化済み**。アプリが作ったシートのみ操作し、**Drive appProperties の目印 `hiiragi_kind=price_sheet`** で特定（DB変更なし）。説明/部品/作業メニュー＝毎回まるごと書き直し（警告のみ保護）・ユーザー追加タブには触れない／在庫_YYYY-MM-DD＝基準日選択で新規作成・上書きなし（`stock_movements` の in/out/adjust 合計で再構成・評価額は追跡部品のみ×現在原価）。**業務テーブルは RLS 通常クライアントで読むだけ・新コードに DB 書き込み/RPC 無し・`refresh_token` はブラウザに渡さず boolean のみ**。掛率/業販価格は `lib/parts/pricing.ts`、メニュー売値は `lib/work-menus/pricing.ts` に集約し既存画面も利用（式は同一）。残＝本番実機確認／第2段＝シート編集→「アプリに反映」→差分確認→一括確定RPC（`commit_paste_stock_in` 流儀）。詳細は§4 2026-11-28）
 ※前回 2026-09-12（**部品在庫の貼り付け入庫**・prod DB適用済み／実機未検証＝仕入先の納品書のタブ区切り表（品番/品名/数量/単価/希望小売価格）を貼り付けて一括入庫する機能。`external_code`＝仕入れ品番で照合し、1件=既存/0件=新規/2件以上=候補選択。確認画面を「手を動かす順」にグループ分け（①要選択②新規③原価変更あり④原価変更なし・各件数バッジ）。**更新は原価(cost_price)と在庫数(stock_quantity)のみ・定価(list_price)/掛率(markup_rate)には一切書き込まない**。入庫は加算のみで既存の在庫RPCは無改修。確定は新規RPC `commit_paste_stock_in`（SECURITY INVOKER・1トランザクション）。二重投入は納品書番号で警告（非ブロック）。新設 `parts_stock_in_batches`＋`stock_movements.batch_id`（nullable追加）。詳細は§4 2026-09-12）
@@ -175,6 +176,26 @@
 ---
 
 ## 4. 意思決定ログ（なぜそう決めたか・追記型）
+
+### 2026-11-29 ── 部品マスター見直し 段階4（原価＝仕入れ値の最安値を自動）・**prod DB 適用済み／本番反映／実機未検証・顧客露出なし**
+
+> **並行チャット向け注記**：部品フォーム・部品一覧・貼り付け入庫・金額表シートに触れる。在庫RPC・在庫数計算・`orders.items`（焼付済み原価）・PDF・マイページ・Stripe・`stock_movements.unit_cost`・明細の表示名（段階5）には触れていない。
+
+**方針**：1階 `parts_inventory.cost_price`（原価）は**手入力をやめ、その部品の有効な売り方（2階）の `cost_price`（仕入れ値）の最小値をDBトリガで自動計算**する。1階原価を手で書く経路（画面・シート・貼り付け入庫）は全廃。仕入れ値が**1つも無い部品は1階を触らない**（現行値を残す＝0 にしない）。
+
+**DB（トリガ）**：`app_recompute_part_cost(user, part)` ＝ 有効売り方の非NULL `cost_price` の `min` を1階に書く（全NULLなら何もしない）。`app_variants_recompute_cost()` を `parts_inventory_variants` の INSERT/DELETE/`UPDATE OF cost_price,deleted_at,part_id` に張り、対象部品（`part_id` 変更時は新旧両方）を再計算。SECURITY INVOKER。**在庫RPC は1階の在庫列しか更新しないのでトリガは発火しない**／再計算の1階 UPDATE は variants トリガもカテゴリ採番トリガも起こさず無限ループしない。
+
+**バックフィル（テナント ef2412c7… 限定・idempotent）**：`cost_price>0` の部品について、移行先の売り方（`part_number` が `external_code` と正規化一致 → 汎用 → `display_order` 先頭）の仕入れ値が NULL なら1階原価を入れる。結果 1階＝最小値＝元の値（**原価は変わらない**）。**原価0円の部品は対象外**（触らない）。検証DO$$で「移行前後で原価不変（変化0件）」＋「仕入れ値のある部品は1階＝最小値」を担保（不一致で ROLLBACK）。
+
+**RPC**：`commit_paste_stock_in` ＝ 既存行は**照合した売り方（`variant_id`）の `cost_price` を更新**、新規は作る売り方の `cost_price` に単価を入れる（**1階は直接書かない**）。`commit_sheet_import` ＝ parts 許可リストから `cost_price` を外し、variants 許可リストに追加（新規 parts/variants も仕入れ値は売り方へ）。
+
+**画面・シート**：部品フォームは原価入力を廃止し「原価（自動：仕入れ値の最安値）」表示＋価格カードに「仕入れ値」入力を追加。部品一覧は売り方行に「仕入れ値 ¥○○」を表示し**最安値の行に★目印**。貼り付け入庫の確認画面は照合した売り方の仕入れ値と納品書単価を比較し、更新時は `variant_id` を送る。金額表シートは**「仕入れ値」列（売り方・編集可）を追加し、「原価」列は表示専用（自動・警告のみ保護・取り込まない）**。`price-sheet-model` の part 側マージから `cost_price` を外したため「複数行で原価が違う→要確認」は発生しない。
+
+**監査（1階原価の書き込み経路）**：createPart/updatePart/updatePartAndVariants＝撤去（仕入れ値は売り方へ）、`commit_paste_stock_in`/`commit_sheet_import`＝売り方へ、トリガ＝唯一の1階書き込み経路。`duplicatePart` は複製元の1階値を一旦コピーするが、直後の売り方複製でトリガが min に再計算し整合（許容）。
+
+**本番反映の手順**：prod へ `supabase/prod-apply/20261201000000_parts_master_v2_stage4.PROD.sql` を適用（事前SELECT→検証DO$$→台帳登録→COMMIT→事後SELECT・台帳登録済み）→ feature/parts-master-v2-stage4 を main にマージ（`tsc`/`eslint`/`next build`/`npm run check:sheets` 通過）。migration と prod-apply は同一内容。**実機確認は未実施**。
+
+**残り**：段階5（受注明細に表示名を写す）。
 
 ### 2026-11-29 ── 部品マスター見直し 段階3（仕入れ品番を 1階 external_code → 2階 part_number へ）・**prod DB 適用済み／本番反映／実機未検証・顧客露出なし**
 
