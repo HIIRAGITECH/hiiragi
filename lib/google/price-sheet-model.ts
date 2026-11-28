@@ -49,7 +49,14 @@ export const CAT_SEP = " › ";
 export const TRACK_LABELS = { t: TRACK_TRUE, f: TRACK_FALSE };
 export const SHOW_LABELS = { t: SHOW_TRUE, f: SHOW_FALSE };
 
-export type DropdownKey = "partCat" | "workCat" | "track" | "show" | "tax";
+export type DropdownKey =
+  | "partCatBig"
+  | "partCatMid"
+  | "partCatSmall"
+  | "workCat"
+  | "track"
+  | "show"
+  | "tax";
 
 export type FieldScope = "part" | "variant" | "menu";
 export type SheetCol = {
@@ -63,9 +70,12 @@ export type SheetCol = {
   id?: "partId" | "variantId" | "menuId";
 };
 
-// ── 部品タブ列スキーマ（カテゴリは 大›中›小 の1列に統合）──
+// ── 部品タブ列スキーマ（カテゴリは 大/中/小 の3列。大だけで並べ替え・絞り込みしたい要望に対応）──
+//   3列の組み合わせから category_id を解決する（連動プルダウンはシート標準機能では不可のため取り込み時に検証）。
 export const PART_COLS: SheetCol[] = [
-  { header: "カテゴリ", kind: "text", dropdown: "partCat", field: { scope: "part", key: "category_id", label: "カテゴリ" } },
+  { header: "カテゴリ(大)", kind: "text", dropdown: "partCatBig" },
+  { header: "カテゴリ(中)", kind: "text", dropdown: "partCatMid" },
+  { header: "カテゴリ(小)", kind: "text", dropdown: "partCatSmall" },
   { header: "部品名", kind: "text", field: { scope: "part", key: "name", label: "部品名" } },
   { header: "仕入れ品番", kind: "text", field: { scope: "part", key: "external_code", label: "仕入れ品番" } },
   { header: "原価", kind: "yen", field: { scope: "part", key: "cost_price", label: "原価" } },
@@ -113,6 +123,12 @@ export type CatIndex = {
   pathById: Map<string, string>; // id → "大 › 中 › 小"
   idByPath: Map<string, string>; // 正規化パス → id
   allPaths: string[]; // ドロップダウン用（全ノードの全パス・ソート済み）
+  // 階層別の名前（3列プルダウン用。重複名は1つにまとめ・ソート済み）。
+  bigNames: string[]; // level 1
+  midNames: string[]; // level 2
+  smallNames: string[]; // level 3
+  // id → 大/中/小 名（書き出し用）。
+  namesById: Map<string, { l1: string; l2: string; l3: string }>;
 };
 
 function normPath(path: string): string {
@@ -127,20 +143,61 @@ export function buildCatIndex(cats: PartCategory[]): CatIndex {
   const byId = new Map<string, PartCategory>();
   for (const c of cats) byId.set(c.id, c);
   const pathById = new Map<string, string>();
+  const namesById = new Map<string, { l1: string; l2: string; l3: string }>();
   for (const c of cats) {
     const names: string[] = [];
+    const byLevel: Record<number, string> = {};
     let cur: PartCategory | undefined = c;
     let guard = 0;
     while (cur && guard++ < 5) {
       names.unshift(cur.name);
+      byLevel[cur.level] = cur.name;
       cur = cur.parent_id ? byId.get(cur.parent_id) : undefined;
     }
     pathById.set(c.id, names.join(CAT_SEP));
+    namesById.set(c.id, { l1: byLevel[1] ?? "", l2: byLevel[2] ?? "", l3: byLevel[3] ?? "" });
   }
   const idByPath = new Map<string, string>();
   for (const [id, path] of pathById) idByPath.set(normPath(path), id);
   const allPaths = [...pathById.values()].sort((a, b) => a.localeCompare(b, "ja"));
-  return { pathById, idByPath, allPaths };
+
+  const dedupSort = (level: number) =>
+    [...new Set(cats.filter((c) => c.level === level).map((c) => c.name))].sort((a, b) =>
+      a.localeCompare(b, "ja"),
+    );
+
+  return {
+    pathById,
+    idByPath,
+    allPaths,
+    bigNames: dedupSort(1),
+    midNames: dedupSort(2),
+    smallNames: dedupSort(3),
+    namesById,
+  };
+}
+
+// 大/中/小 の名前の組み合わせから category_id を解決する。
+//   3列とも空 → カテゴリなし(null)。上が空で下だけ → エラー。存在しない組み合わせ → エラー。
+export function resolvePartCategoryCols(
+  big: string | null,
+  mid: string | null,
+  small: string | null,
+  idx: CatIndex,
+): { ok: true; id: string | null } | { ok: false; message: string } {
+  const b = cleanText(big);
+  const m = cleanText(mid);
+  const s = cleanText(small);
+  if (!b && !m && !s) return { ok: true, id: null };
+  if (!b && (m || s)) return { ok: false, message: "カテゴリの「大」が空です（下の階層だけ入力されています）。" };
+  if (b && !m && s) return { ok: false, message: "カテゴリの「中」が空です（小だけ入力されています）。" };
+  const parts = [b as string];
+  if (m) parts.push(m);
+  if (s) parts.push(s);
+  const path = parts.join(CAT_SEP);
+  const id = idx.idByPath.get(normPath(path));
+  if (!id) return { ok: false, message: `カテゴリ『${path}』はアプリにありません` };
+  return { ok: true, id };
 }
 
 // ============================================================
@@ -296,9 +353,13 @@ export function partRowCells(
   p: PartsInventory,
   v: PartsInventoryVariant | null,
   catIndex: CatIndex,
+  fmtDate: (iso: string) => string,
 ): (string | number | null)[] {
+  const cat = p.category_id ? catIndex.namesById.get(p.category_id) : undefined;
   return [
-    p.category_id ? (catIndex.pathById.get(p.category_id) ?? "") : "",
+    cat?.l1 ?? "", // カテゴリ(大)
+    cat?.l2 ?? "", // カテゴリ(中)
+    cat?.l3 ?? "", // カテゴリ(小)
     p.name,
     p.external_code ?? "",
     Number(p.cost_price),
@@ -319,8 +380,8 @@ export function partRowCells(
     p.memo ?? "",
     p.id,
     v?.id ?? "",
-    "", // 更新日時（export action 側で jst を入れる）
-    "",
+    fmtDate(p.updated_at),
+    v ? fmtDate(v.updated_at) : "",
   ];
 }
 
@@ -369,13 +430,20 @@ export function parsePartRow(
   const name = cleanText(g("部品名"));
   if (!name) errors.push("部品名が空です。");
 
-  // カテゴリ（パス → id）
-  const catRaw = cleanText(g("カテゴリ"));
+  // カテゴリ → category_id。新レイアウト（大/中/小 の3列）を優先し、
+  // 旧レイアウト（「カテゴリ」1列＝パス）も読める（切替前のシート互換・未反映ガードでも使う）。
   let category_id: string | null = null;
-  if (catRaw) {
-    const found = catIndex.idByPath.get(normPath(catRaw));
-    if (!found) errors.push(`カテゴリ「${catRaw}」が見つかりません。`);
-    else category_id = found;
+  if (col.has("カテゴリ(大)") || col.has("カテゴリ(中)") || col.has("カテゴリ(小)")) {
+    const r = resolvePartCategoryCols(g("カテゴリ(大)"), g("カテゴリ(中)"), g("カテゴリ(小)"), catIndex);
+    if (r.ok) category_id = r.id;
+    else errors.push(r.message);
+  } else {
+    const catRaw = cleanText(g("カテゴリ"));
+    if (catRaw) {
+      const found = catIndex.idByPath.get(normPath(catRaw));
+      if (!found) errors.push(`カテゴリ『${catRaw}』はアプリにありません`);
+      else category_id = found;
+    }
   }
 
   const costNum = parseSheetNumber(g("原価"));

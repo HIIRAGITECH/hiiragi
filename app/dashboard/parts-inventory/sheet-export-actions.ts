@@ -195,10 +195,7 @@ function buildPartRows(
     const vs = variantsByPart.get(p.id) ?? [];
     const list = vs.length > 0 ? vs : [null];
     for (const v of list) {
-      const cells = partRowCells(p, v, catIndex);
-      cells[21] = jstDateTime(p.updated_at); // 部品の更新日時
-      cells[22] = v ? jstDateTime(v.updated_at) : ""; // 売り方の更新日時
-      rows.push(cells);
+      rows.push(partRowCells(p, v, catIndex, jstDateTime));
     }
   }
   return rows;
@@ -283,11 +280,13 @@ export async function refreshPriceSheet(force = false): Promise<RefreshResult> {
     // ── _リスト（ドロップダウン選択肢） ──
     const workCatNames = data.wcats.map((c) => c.name);
     const listCols: { header: string; values: string[] }[] = [
-      { header: "在庫を追跡", values: [TRACK_TRUE, TRACK_FALSE] },
-      { header: "明細に出す", values: [SHOW_TRUE, SHOW_FALSE] },
-      { header: "税区分", values: ["課税", "車検非課税"] },
-      { header: "部品カテゴリ", values: catIndex.allPaths },
-      { header: "作業カテゴリ", values: workCatNames },
+      { header: "在庫を追跡", values: [TRACK_TRUE, TRACK_FALSE] }, // A
+      { header: "明細に出す", values: [SHOW_TRUE, SHOW_FALSE] }, // B
+      { header: "税区分", values: ["課税", "車検非課税"] }, // C
+      { header: "カテゴリ(大)", values: catIndex.bigNames }, // D
+      { header: "カテゴリ(中)", values: catIndex.midNames }, // E
+      { header: "カテゴリ(小)", values: catIndex.smallNames }, // F
+      { header: "作業カテゴリ", values: workCatNames }, // G
     ];
     const maxLen = Math.max(...listCols.map((c) => c.values.length), 0);
     const listMatrix: CellValue[][] = [listCols.map((c) => c.header)];
@@ -300,8 +299,10 @@ export async function refreshPriceSheet(force = false): Promise<RefreshResult> {
       track: rangeFor(0, 2),
       show: rangeFor(1, 2),
       tax: rangeFor(2, 2),
-      partCat: rangeFor(3, catIndex.allPaths.length),
-      workCat: rangeFor(4, workCatNames.length),
+      partCatBig: rangeFor(3, catIndex.bigNames.length),
+      partCatMid: rangeFor(4, catIndex.midNames.length),
+      partCatSmall: rangeFor(5, catIndex.smallNames.length),
+      workCat: rangeFor(6, workCatNames.length),
     };
 
     // ── 説明タブ（全面・警告のみ保護） ──
