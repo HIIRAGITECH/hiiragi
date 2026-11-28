@@ -44,6 +44,26 @@ export default function PartForm({
     initial?.track_stock ?? false,
   );
 
+  // 賢いデフォルト: 管理名を打つと表示名にも同じ文字を入れる（全テナント共通・分岐なし）。
+  // ユーザーが表示名を自分で書き換えたら、その画面を開いている間は追従しない。
+  // 編集画面は「表示名＝管理名」なら追従状態で開始、違えば追従しない。新規は両方空＝追従。
+  const [name, setName] = useState<string>(initial?.name ?? "");
+  const [displayName, setDisplayName] = useState<string>(
+    initial?.display_name ?? "",
+  );
+  const [displayFollows, setDisplayFollows] = useState<boolean>(
+    (initial?.display_name ?? "") === (initial?.name ?? ""),
+  );
+
+  function onNameChange(v: string) {
+    setName(v);
+    if (displayFollows) setDisplayName(v);
+  }
+  function onDisplayChange(v: string) {
+    setDisplayName(v);
+    setDisplayFollows(false); // 手で編集したら追従停止
+  }
+
   // 原価未入力での保存は、粗利計算が 0 になる影響が大きいので確認ダイアログを挟む。
   // OK なら通常通り form action が走り、server action 側の pickNumber が 0 に正規化する。
   function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
@@ -70,12 +90,13 @@ export default function PartForm({
             id="display_name"
             name="display_name"
             required
-            defaultValue={initial?.display_name ?? ""}
+            value={displayName}
+            onChange={(e) => onDisplayChange(e.target.value)}
             className="wos-input"
             placeholder="例: フォークオイル"
           />
           <p className="mt-1 text-xs text-[var(--color-ink-light)]">
-            明細・請求書に出る名前。寸法は入れないでください（お客様に見えます）。
+            明細・請求書に出る名前。管理名と同じなら自動で入ります。寸法などを見せたくないときは書き換えてください。
           </p>
         </div>
         <div>
@@ -86,7 +107,8 @@ export default function PartForm({
             id="name"
             name="name"
             required
-            defaultValue={initial?.name ?? ""}
+            value={name}
+            onChange={(e) => onNameChange(e.target.value)}
             className="wos-input"
             placeholder="例: SHOWA フォークオイル SS-19 φ43"
           />
