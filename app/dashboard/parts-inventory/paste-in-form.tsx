@@ -18,6 +18,8 @@ export type PastePart = {
   list_prices: number[];
   // 段階3: 照合は2階 part_number（仕入れ品番）で行う。
   part_numbers: string[];
+  // 段階4: 照合した売り方の仕入れ値を更新するため、売り方（id/品番/仕入れ値）を持つ。
+  variants: { id: string; part_number: string | null; cost_price: number | null }[];
 };
 
 // 貼り付け1行を解析した生データ。
@@ -113,15 +115,24 @@ const GROUP_META: { g: 1 | 2 | 3 | 4 | 5; title: string }[] = [
   { g: 5, title: "取り込まない（除外）" },
 ];
 
+// 納品書の品番＝その売り方の仕入れ品番、である売り方を返す（段階4: 原価比較・更新の対象）。
+function matchedVariantOf(target: PastePart | undefined, code: string) {
+  if (!target) return undefined;
+  const k = normCode(code);
+  return target.variants.find((v) => normCode(v.part_number) === k);
+}
+
 function classifyGroup(r: Row, parts: PastePart[]): 1 | 2 | 3 | 4 | 5 {
   if (!r.include) return 5;
   if (r.selection === "") return 1; // 重複で未選択（ambiguous のみ発生）
   if (r.selection === "__new__") return 2;
   const target = parts.find((p) => p.id === r.selection);
+  // 段階4: 比較対象は1階原価ではなく、照合した売り方の仕入れ値。
+  const mv = matchedVariantOf(target, r.raw.code);
   const costDiff =
-    target != null &&
+    mv != null &&
     r.raw.unitCost != null &&
-    r.raw.unitCost !== target.cost_price;
+    r.raw.unitCost !== (mv.cost_price ?? null);
   return costDiff ? 3 : 4;
 }
 
@@ -253,16 +264,19 @@ export default function PasteStockInForm({ parts }: { parts: PastePart[] }) {
         });
       } else {
         const target = parts.find((p) => p.id === r.selection);
+        // 照合した売り方（納品書の品番＝その売り方の仕入れ品番）を特定し、仕入れ値を比較。
+        const matchedVariant = matchedVariantOf(target, r.raw.code);
         const costDiff =
           r.raw.unitCost != null &&
-          target != null &&
-          r.raw.unitCost !== target.cost_price;
+          matchedVariant != null &&
+          r.raw.unitCost !== (matchedVariant.cost_price ?? null);
         lines.push({
           action: "existing",
           part_id: r.selection,
+          variant_id: matchedVariant?.id ?? null,
           quantity: r.raw.quantity!,
           unit_cost: r.raw.unitCost,
-          // 原価差異があり、かつチェックONのときだけマスター原価を更新する。
+          // 仕入れ値の差異があり、かつチェックONのときだけ売り方の仕入れ値を更新する（1階原価はトリガで再計算）。
           update_cost: costDiff && r.updateCost,
         });
       }
@@ -482,8 +496,13 @@ function RowCard({
       ? parts.find((p) => p.id === row.selection) ?? null
       : null;
 
+  // 段階4: 比較・更新の対象は照合した売り方の仕入れ値（1階原価はトリガで自動計算）。
+  const matchedVariant = matchedVariantOf(target ?? undefined, raw.code);
+  const matchedCost = matchedVariant?.cost_price ?? null;
   const costDiff =
-    target != null && raw.unitCost != null && raw.unitCost !== target.cost_price;
+    matchedVariant != null &&
+    raw.unitCost != null &&
+    raw.unitCost !== matchedCost;
 
   return (
     <div
@@ -572,8 +591,13 @@ function RowCard({
               {costDiff ? (
                 <div className="space-y-2 border border-[var(--color-line)] bg-[var(--color-cream)] px-3 py-2">
                   <div className="text-[var(--color-ink)]">
-                    原価 {formatYen(target.cost_price)} →{" "}
+                    仕入れ値 {matchedCost != null ? formatYen(matchedCost) : "—"} →{" "}
                     <span className="font-semibold">{formatYen(raw.unitCost!)}</span> 円
+                    {matchedVariant?.part_number ? (
+                      <span className="ml-2 text-xs text-[var(--color-ink-light)]">
+                        （仕入れ品番 {matchedVariant.part_number}）
+                      </span>
+                    ) : null}
                   </div>
                   <label className="flex cursor-pointer items-center gap-2 text-xs">
                     <input
@@ -581,7 +605,7 @@ function RowCard({
                       checked={row.updateCost}
                       onChange={(e) => onChange({ updateCost: e.target.checked })}
                     />
-                    この原価に更新する
+                    この仕入れ値に更新する
                   </label>
                   {/* 参考情報（表示のみ・更新しない）。 */}
                   <div className="flex flex-wrap gap-x-4 text-xs text-[var(--color-ink-light)]">
@@ -599,7 +623,8 @@ function RowCard({
                 </div>
               ) : (
                 <div className="text-xs text-[var(--color-ink-light)]">
-                  原価に変更はありません（{formatYen(target.cost_price)}）。在庫数のみ加算します。
+                  仕入れ値に変更はありません（
+                  {matchedCost != null ? formatYen(matchedCost) : "—"}）。在庫数のみ加算します。
                 </div>
               )}
             </div>

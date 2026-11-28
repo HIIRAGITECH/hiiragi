@@ -14,6 +14,8 @@ export type CommitLine =
   | {
       action: "existing";
       part_id: string;
+      // 段階4: 原価更新の対象＝照合した売り方。update_cost=true のとき必須。
+      variant_id: string | null;
       quantity: number;
       // 納品書の単価（実際に支払った単価）。履歴 unit_cost に記録する。空なら null。
       unit_cost: number | null;

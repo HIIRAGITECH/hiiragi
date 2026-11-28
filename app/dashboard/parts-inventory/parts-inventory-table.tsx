@@ -602,6 +602,11 @@ function PriceHangers({ variants }: { variants: PartsInventoryVariant[] }) {
       <span className="text-xs text-[var(--color-ink-light)]">価格未設定</span>
     );
   }
+  // 段階4: 1階原価＝有効な売り方の仕入れ値の最安値。その行に目印を付ける。
+  const costs = variants
+    .map((v) => (v.cost_price == null ? null : Number(v.cost_price)))
+    .filter((c): c is number => c != null);
+  const minCost = costs.length > 0 ? Math.min(...costs) : null;
   return (
     <div className="flex flex-col gap-0.5">
       {variants.map((v) => {
@@ -610,6 +615,8 @@ function PriceHangers({ variants }: { variants: PartsInventoryVariant[] }) {
           v.list_price != null && v.markup_rate != null
             ? Math.round(v.list_price * v.markup_rate)
             : null;
+        const cost = v.cost_price == null ? null : Number(v.cost_price);
+        const isCheapest = minCost != null && cost != null && cost === minCost;
         return (
           <div
             key={v.id}
@@ -626,6 +633,17 @@ function PriceHangers({ variants }: { variants: PartsInventoryVariant[] }) {
             </span>
             <span className="text-[var(--color-ink-light)]">
               仕入れ品番 {v.part_number ?? "—"}
+            </span>
+            <span>
+              仕入れ値 {cost != null ? formatYen(cost) : "—"}
+              {isCheapest ? (
+                <span
+                  className="ml-1 text-[10px] text-[var(--color-accent)]"
+                  title="この仕入れ値が最安値＝部品の原価になります"
+                >
+                  ★最安
+                </span>
+              ) : null}
             </span>
             <span>
               定価 {v.list_price != null ? formatYen(v.list_price) : "—"}
