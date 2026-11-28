@@ -25,3 +25,11 @@ export function markupRateToPercent(markupRate: number | null): number | null {
   if (markupRate == null || !Number.isFinite(markupRate)) return null;
   return Math.round(markupRate * 1000) / 10;
 }
+
+// 画面表示の「％数値」を掛け率（小数）に戻す。80 → 0.8、95.5 → 0.955。
+//   variants-section.tsx の送信値 markupRateValue（= n / 100）と同じ換算。
+//   シート→アプリ取り込み時に、シートの掛率(%)列を DB の markup_rate（小数）へ戻すのに使う。
+export function markupPercentToRate(percent: number | null): number | null {
+  if (percent == null || !Number.isFinite(percent)) return null;
+  return percent / 100;
+}
