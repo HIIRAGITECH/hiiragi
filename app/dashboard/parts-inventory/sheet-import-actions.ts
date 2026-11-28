@@ -33,7 +33,7 @@ export type LoadPlanResult =
   | { ok: true; plan: ImportPlan }
   | {
       ok: false;
-      code: "not_connected" | "no_sheet" | "no_backup" | "sheets_disabled" | "error";
+      code: "not_connected" | "no_sheet" | "no_backup" | "old_layout" | "sheets_disabled" | "error";
       message: string;
     };
 
@@ -62,6 +62,20 @@ export async function loadImportPlan(): Promise<LoadPlanResult> {
       readTabValues(sheets, spreadsheetId, MANAGED_TABS.workMenus),
       readTabValues(sheets, spreadsheetId, BACKUP_TAB),
     ]);
+
+    // 段階3: 旧レイアウト（2階の列見出しが「品番」）のシートは取り込まない。
+    //   旧では「仕入れ品番」列＝1階 external_code を指すため、2階 part_number と混同する。
+    //   先に「スプレッドシートを最新にする」で新レイアウト（仕入れ品番＝2階1列）に直してもらう。
+    //   ※未反映ガード（refreshPriceSheet 側）は旧レイアウトでも変更を検出するので、直した内容は消えない。
+    const partHeaders = partVals[0] ?? [];
+    if (partHeaders.includes("品番")) {
+      return {
+        ok: false,
+        code: "old_layout",
+        message:
+          "シートのレイアウトが古い形式です。先に「スプレッドシートを最新にする」を押して新しい列（仕入れ品番＝1列）に直してから、もう一度お試しください。",
+      };
+    }
 
     // 控えが読めない/壊れている/旧シートで無い → 3者比較できない。推測で進めず中止する。
     const base = parseBackupRows(backupVals);
