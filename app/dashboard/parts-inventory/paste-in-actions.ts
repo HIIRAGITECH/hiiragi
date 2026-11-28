@@ -23,7 +23,8 @@ export type CommitLine =
   | {
       action: "new";
       name: string;
-      external_code: string | null;
+      // 段階3: 仕入れ品番は1階 external_code ではなく、作る2階 part_number に書く。
+      part_number: string | null;
       unit: string | null;
       supplier: string | null;
       quantity: number;

@@ -13,10 +13,11 @@ import {
 export type PastePart = {
   id: string;
   name: string;
-  external_code: string | null;
   cost_price: number;
   unit: string | null;
   list_prices: number[];
+  // 段階3: 照合は2階 part_number（仕入れ品番）で行う。
+  part_numbers: string[];
 };
 
 // 貼り付け1行を解析した生データ。
@@ -139,15 +140,18 @@ export default function PasteStockInForm({ parts }: { parts: PastePart[] }) {
     null,
   );
 
-  // 仕入れ品番 → 部品配列（正規化キーで引く）。
+  // 仕入れ品番（2階 part_number）→ 部品配列（正規化キーで引く）。1部品が複数品番を持ちうる。
   const partsByCode = useMemo(() => {
     const map = new Map<string, PastePart[]>();
     for (const p of parts) {
-      const key = normCode(p.external_code);
-      if (key === "") continue;
-      const arr = map.get(key);
-      if (arr) arr.push(p);
-      else map.set(key, [p]);
+      for (const pn of p.part_numbers) {
+        const key = normCode(pn);
+        if (key === "") continue;
+        const arr = map.get(key);
+        if (arr) {
+          if (!arr.includes(p)) arr.push(p);
+        } else map.set(key, [p]);
+      }
     }
     return map;
   }, [parts]);
@@ -238,7 +242,7 @@ export default function PasteStockInForm({ parts }: { parts: PastePart[] }) {
         lines.push({
           action: "new",
           name: r.newName.trim(),
-          external_code: r.newCode.trim() === "" ? null : r.newCode.trim(),
+          part_number: r.newCode.trim() === "" ? null : r.newCode.trim(),
           unit: r.newUnit.trim() === "" ? null : r.newUnit.trim(),
           supplier: supplier.trim() === "" ? null : supplier.trim(),
           quantity: r.raw.quantity!,
@@ -530,7 +534,7 @@ function RowCard({
                   />
                   <span className="font-medium">{m.name}</span>
                   <span className="text-xs text-[var(--color-ink-light)]">
-                    仕入れ品番（旧） {m.external_code ?? "—"} ／ 原価 {formatYen(m.cost_price)}
+                    仕入れ品番 {m.part_numbers.length ? m.part_numbers.join(" / ") : "—"} ／ 原価 {formatYen(m.cost_price)}
                   </span>
                 </label>
               ))}
@@ -614,7 +618,7 @@ function RowCard({
                   />
                 </div>
                 <div>
-                  <label className="wos-label">仕入れ品番（旧）</label>
+                  <label className="wos-label">仕入れ品番</label>
                   <input
                     value={row.newCode}
                     onChange={(e) => onChange({ newCode: e.target.value })}

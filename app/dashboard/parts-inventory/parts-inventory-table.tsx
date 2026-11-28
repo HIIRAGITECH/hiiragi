@@ -179,7 +179,7 @@ export default function PartsInventoryTable({
       const needle = normalize(q);
       list = list.filter((r) =>
         normalize(
-          `${r.name} ${r.supplier ?? ""} ${variantNumbersOf(r)} ${r.external_code ?? ""}`,
+          `${r.name} ${r.display_name ?? ""} ${r.supplier ?? ""} ${variantNumbersOf(r)}`,
         ).includes(needle),
       );
     }
@@ -481,11 +481,6 @@ function SortablePartBody({
           {r.display_name && r.display_name !== r.name && (
             <div className="mt-0.5 text-xs text-[var(--color-ink-light)]">
               表示名: {r.display_name}
-            </div>
-          )}
-          {r.external_code && (
-            <div className="mt-0.5 text-xs text-[var(--color-ink-light)]">
-              仕入れ品番（旧）: {r.external_code}
             </div>
           )}
           {r.supplier && (

@@ -595,7 +595,7 @@ function PartPicker({
     const needle = normalize(q);
     return allParts.filter((p) =>
       normalize(
-        `${p.name} ${p.internal_code ?? ""} ${p.external_code ?? ""}`,
+        `${p.name} ${p.display_name ?? ""} ${p.internal_code ?? ""}`,
       ).includes(needle),
     );
   }, [allParts, query]);
@@ -669,9 +669,9 @@ function PartPicker({
                             </span>
                           )}
                         </div>
-                        {(p.internal_code || p.external_code) && (
+                        {p.internal_code && (
                           <div className="text-xs text-zinc-500 dark:text-zinc-400">
-                            {p.internal_code ?? p.external_code}
+                            {p.internal_code}
                           </div>
                         )}
                       </div>

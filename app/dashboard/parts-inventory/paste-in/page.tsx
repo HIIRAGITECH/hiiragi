@@ -19,40 +19,40 @@ export default async function PasteStockInPage() {
 
   const { data: partsData } = await supabase
     .from("parts_inventory")
-    .select("id, name, external_code, cost_price, unit")
+    .select("id, name, cost_price, unit")
     .eq("user_id", user!.id)
     .is("deleted_at", null)
     .order("display_order", { ascending: true });
 
-  // 参考表示用に、各部品の二階(variant)の定価(list_price)を集める（表示のみ・更新はしない）。
+  // 段階3: 照合は2階 part_number（仕入れ品番）で行う。参考定価(list_price)の表示も兼ねて集める。
   const { data: variantsData } = await supabase
     .from("parts_inventory_variants")
-    .select("part_id, list_price")
+    .select("part_id, part_number, list_price")
     .eq("user_id", user!.id)
     .is("deleted_at", null);
 
   const listPricesByPart: Record<string, number[]> = {};
+  const partNumbersByPart: Record<string, string[]> = {};
   for (const v of (variantsData ?? []) as Pick<
     PartsInventoryVariant,
-    "part_id" | "list_price"
+    "part_id" | "part_number" | "list_price"
   >[]) {
-    if (v.list_price == null) continue;
-    (listPricesByPart[v.part_id] ??= []).push(v.list_price);
+    if (v.list_price != null) (listPricesByPart[v.part_id] ??= []).push(v.list_price);
+    if (v.part_number != null && v.part_number.trim() !== "")
+      (partNumbersByPart[v.part_id] ??= []).push(v.part_number);
   }
 
   const parts: PastePart[] = (
-    (partsData ?? []) as Pick<
-      PartsInventory,
-      "id" | "name" | "external_code" | "cost_price" | "unit"
-    >[]
+    (partsData ?? []) as Pick<PartsInventory, "id" | "name" | "cost_price" | "unit">[]
   ).map((p) => ({
     id: p.id,
     name: p.name,
-    external_code: p.external_code,
     cost_price: Number(p.cost_price),
     unit: p.unit,
     // 参考定価は重複を除いて渡す（表示のみ）。
     list_prices: Array.from(new Set(listPricesByPart[p.id] ?? [])),
+    // 照合用：この部品の有効な売り方の仕入れ品番（重複除去）。
+    part_numbers: Array.from(new Set(partNumbersByPart[p.id] ?? [])),
   }));
 
   return (

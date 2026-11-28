@@ -147,20 +147,9 @@ export default function PartForm({
         </div>
       </div>
 
-      {/* 一階＝物理部品。仕入れ品番（社外品番）と原価・在庫はここで共通。 */}
+      {/* 一階＝物理部品。原価・在庫はここで共通。仕入れ品番は価格カード（2階・売り方ごと）で入力する。
+          旧 external_code は編集欄を廃止（値はDBに残す）。 */}
       <div className="grid gap-5 sm:grid-cols-2">
-        <div>
-          <label htmlFor="external_code" className="wos-label">
-            仕入れ品番（旧） <span className="text-xs text-[var(--color-ink-light)]">（任意・段階3で売り方側に移行）</span>
-          </label>
-          <input
-            id="external_code"
-            name="external_code"
-            defaultValue={initial?.external_code ?? ""}
-            className="wos-input"
-            placeholder="例: 90915-YZZD4"
-          />
-        </div>
         <div>
           <label htmlFor="cost_price" className="wos-label">
             原価（仕入値）

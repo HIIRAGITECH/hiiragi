@@ -99,7 +99,7 @@ export default function WorkNameSuggest({
     for (const p of parts) {
       const numbers = partNumbersByPart.get(p.id) ?? [];
       const haystack = normalizeForSearch(
-        `${p.name} ${p.internal_code ?? ""} ${p.external_code ?? ""} ${numbers.join(" ")}`,
+        `${p.name} ${p.internal_code ?? ""} ${numbers.join(" ")}`,
       );
       if (haystack.includes(needle)) {
         partHits.push({ key: `part_${p.id}`, type: "part", part: p });
@@ -125,7 +125,7 @@ export default function WorkNameSuggest({
       const numbers = partNumbersByPart.get(p.id) ?? [];
       if (
         normalizeForSearch(
-          `${p.name} ${p.internal_code ?? ""} ${p.external_code ?? ""} ${numbers.join(" ")}`,
+          `${p.name} ${p.internal_code ?? ""} ${numbers.join(" ")}`,
         ).includes(needle)
       )
         n++;
@@ -277,11 +277,11 @@ export default function WorkNameSuggest({
                     <span className="truncate text-sm text-zinc-900 dark:text-zinc-50">
                       {p.name}
                     </span>
-                    {(internal || p.external_code) && (
+                    {(internal || p.internal_code) && (
                       <span className="truncate text-[10px] text-zinc-400 dark:text-zinc-500">
+                        {p.internal_code ? `社内 ${p.internal_code}` : ""}
+                        {p.internal_code && internal ? "・" : ""}
                         {internal ? `仕入れ品番 ${internal}` : ""}
-                        {internal && p.external_code ? "・" : ""}
-                        {p.external_code ? `仕入れ品番（旧） ${p.external_code}` : ""}
                       </span>
                     )}
                   </span>

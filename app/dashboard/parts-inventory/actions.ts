@@ -67,7 +67,6 @@ type PartPayload = {
   display_name: string;
   // 寸法（社内用）。任意。
   dimension: string | null;
-  external_code: string | null;
   cost_price: number;
   show_in_detail: boolean;
   reorder_point: number;
@@ -90,7 +89,6 @@ function readPartPayload(formData: FormData): PartPayload | { error: string } {
     name,
     display_name,
     dimension: pickString(formData, "dimension"),
-    external_code: pickString(formData, "external_code"),
     cost_price: pickNumber(formData, "cost_price", 0),
     show_in_detail: pickBool(formData, "show_in_detail"),
     reorder_point: pickNumber(formData, "reorder_point", 0),

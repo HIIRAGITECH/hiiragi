@@ -147,7 +147,6 @@ export const PART_FIELD_LABELS: Record<string, string> = {
   name: "管理名",
   display_name: "表示名",
   dimension: "寸法",
-  external_code: "仕入れ品番",
   cost_price: "原価",
   category_id: "カテゴリ",
   track_stock: "在庫を追跡",
@@ -158,7 +157,7 @@ export const PART_FIELD_LABELS: Record<string, string> = {
   memo: "部品メモ",
 };
 export const VARIANT_FIELD_LABELS: Record<string, string> = {
-  part_number: "品番",
+  part_number: "仕入れ品番",
   list_price: "定価",
   markup_rate: "掛率",
   vehicle_tags: "車種",
@@ -179,7 +178,6 @@ export function canonPartFromDb(p: PartsInventory): Canon {
     name: p.name,
     display_name: p.display_name,
     dimension: p.dimension,
-    external_code: p.external_code,
     cost_price: Number(p.cost_price),
     category_id: p.category_id,
     track_stock: p.track_stock,
@@ -305,9 +303,8 @@ export function partRowCells(
     p.name, // 管理名
     p.display_name ?? "", // 表示名
     p.dimension ?? "", // 寸法
-    p.external_code ?? "", // 仕入れ品番
     Number(p.cost_price), // 原価
-    v?.part_number ?? "", // 品番
+    v?.part_number ?? "", // 仕入れ品番（2階）
     v?.list_price ?? null,
     v ? markupRateToPercent(v.markup_rate) : null,
     v ? variantBusinessPrice(v.list_price, v.markup_rate) : null,
@@ -417,7 +414,6 @@ export function parsePartRow(
     name: name ?? "",
     display_name: cleanText(g("表示名")),
     dimension: cleanText(g("寸法")),
-    external_code: cleanText(g("仕入れ品番")),
     cost_price,
     category_id,
     track_stock,
@@ -432,9 +428,11 @@ export function parsePartRow(
   const list_price = listNum != null && listNum >= 0 ? listNum : null;
   const markupPct = parseSheetNumber(g("掛率(%)"));
   const markup_rate = markupPct != null && markupPct >= 0 ? markupPercentToRate(markupPct) : null;
-  // 品番は新見出し「品番」優先、旧見出し「社内品番」も読む（切替前のシート互換）。
+  // 段階3: 仕入れ品番(=part_number)は 2階の「仕入れ品番」列から読む。
+  // 旧レイアウト（1階「仕入れ品番」＋2階「品番」）のシートでは「品番」列が part_number。
+  // 新レイアウトには「品番」列が無いので、「品番」があれば旧＝そちらを、無ければ「仕入れ品番」を使う。
   const variant: Canon = {
-    part_number: cleanText(g("品番") || g("社内品番")),
+    part_number: cleanText(col.has("品番") ? g("品番") : g("仕入れ品番")),
     list_price,
     markup_rate,
     vehicle_tags: parseVehicleTags(g("車種")),
@@ -600,14 +598,18 @@ export function buildPlan(input: BuildPlanInput): ImportPlan {
   const appMenuById = new Map<string, WorkMenuItem>();
   for (const m of input.menus) appMenuById.set(m.id, m);
 
-  // 既存部品を 仕入れ品番 / 名前 で引く索引（新規行の付け先推測）。
-  const partsByExt = new Map<string, PartsInventory[]>();
+  // 既存部品を 仕入れ品番（2階 part_number）/ 名前 で引く索引（新規行の付け先推測）。
+  const partsByPn = new Map<string, PartsInventory[]>();
   const partsByName = new Map<string, PartsInventory[]>();
+  for (const v of input.variants) {
+    if (!v.part_number || v.part_number.trim() === "") continue;
+    const part = appPartById.get(v.part_id);
+    if (!part) continue;
+    const k = normCode(v.part_number);
+    const arr = partsByPn.get(k) ?? partsByPn.set(k, []).get(k)!;
+    if (!arr.includes(part)) arr.push(part);
+  }
   for (const p of input.parts) {
-    if (p.external_code) {
-      const k = normCode(p.external_code);
-      (partsByExt.get(k) ?? partsByExt.set(k, []).get(k)!).push(p);
-    }
     const nk = normCode(p.name);
     (partsByName.get(nk) ?? partsByName.set(nk, []).get(nk)!).push(p);
   }
@@ -762,11 +764,13 @@ export function buildPlan(input: BuildPlanInput): ImportPlan {
       for (const e of r.errors) errors.push({ title: r.part.name ? String(r.part.name) : "(名称未入力の行)", message: e });
       continue;
     }
-    // 付け先推測: 仕入れ品番 → 名前。
+    // 付け先推測: 仕入れ品番（2階 part_number）で照合。仕入れ品番が書いてある行は名前で照合しない。
+    // 仕入れ品番が空の行だけ、部品名で照合する。
     let candidates: PartsInventory[] = [];
-    const ext = r.part.external_code ? normCode(String(r.part.external_code)) : "";
-    if (ext) candidates = partsByExt.get(ext) ?? [];
-    if (candidates.length === 0) {
+    const pn = r.variant.part_number ? normCode(String(r.variant.part_number)) : "";
+    if (pn) {
+      candidates = partsByPn.get(pn) ?? [];
+    } else {
       candidates = partsByName.get(normCode(String(r.part.name))) ?? [];
     }
     if (candidates.length === 1) {
@@ -791,7 +795,7 @@ export function buildPlan(input: BuildPlanInput): ImportPlan {
         needsChoice: true,
         defaultAction: "new_part",
         attachPartId: null,
-        candidates: candidates.map((c) => ({ partId: c.id, label: `${c.name}（${c.external_code ?? "品番なし"}）` })),
+        candidates: candidates.map((c) => ({ partId: c.id, label: c.name })),
         part: toSet(r.part, partKeys),
         variant: toSet(r.variant, variantKeys),
         warning: genericWarning(r.variant),
@@ -942,7 +946,7 @@ export function buildPlan(input: BuildPlanInput): ImportPlan {
 }
 
 function summarizePart(c: Canon): string {
-  return `${c.name}${c.external_code ? `（${c.external_code}）` : ""} 原価${Number(c.cost_price).toLocaleString("ja-JP")}`;
+  return `${c.name} 原価${Number(c.cost_price).toLocaleString("ja-JP")}`;
 }
 function summarizeVariant(c: Canon): string {
   const tags = (c.vehicle_tags as string[]) ?? [];

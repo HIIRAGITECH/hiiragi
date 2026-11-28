@@ -2606,16 +2606,26 @@ function PartPickerModal({
   const [query, setQuery] = useState("");
   const [picked, setPicked] = useState<Set<string>>(new Set());
 
+  // 段階3: 仕入れ品番は2階 part_number。部品ごとの仕入れ品番を集めて検索・表示に使う。
+  const partNumbersByPart = useMemo(() => {
+    const m = new Map<string, string[]>();
+    for (const v of allVariants) {
+      if (!v.part_number || v.part_number.trim() === "") continue;
+      (m.get(v.part_id) ?? m.set(v.part_id, []).get(v.part_id)!).push(v.part_number);
+    }
+    return m;
+  }, [allVariants]);
+
   const filtered = useMemo(() => {
     const q = query.trim();
     if (!q) return allParts;
     const needle = normalizeForSearch(q);
     return allParts.filter((p) =>
       normalizeForSearch(
-        `${p.name} ${p.internal_code ?? ""} ${p.external_code ?? ""}`,
+        `${p.name} ${p.display_name ?? ""} ${p.internal_code ?? ""} ${(partNumbersByPart.get(p.id) ?? []).join(" ")}`,
       ).includes(needle),
     );
-  }, [allParts, query]);
+  }, [allParts, query, partNumbersByPart]);
 
   // 二階建て化（2026-06-24）: 車種一致（タグあり）を全走査で先に確定し、
   // 一致が無い部品だけ「標準（汎用＝車種空）」をフォールバックに使う二段構え。
@@ -2710,7 +2720,7 @@ function PartPickerModal({
                   Number(p.stock_quantity ?? 0) -
                   Number(p.reserved_quantity ?? 0);
                 const outOfStock = available <= 0;
-                const codes = [p.internal_code, p.external_code]
+                const codes = [p.internal_code, ...(partNumbersByPart.get(p.id) ?? [])]
                   .filter((c) => c && c.trim() !== "")
                   .join(" / ");
                 // 二階建て化（2026-06-24）: ⭐は車種一致のときだけ。価格は「車種一致 ?? 標準」の
