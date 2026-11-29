@@ -72,10 +72,30 @@ export default function PartsInventoryTable({
   const [onlyTracked, setOnlyTracked] = useState(false);
   const [busy, setBusy] = useState(false);
   const [dialog, setDialog] = useState<StockDialog | null>(null);
+  // 売り方（仕入れ品番行）の開閉。部品id→true/false のユーザー操作のみ保持（既定は下の defaultOpen）。
+  // ページを開き直すと空に戻る＝たたんだ状態から（保存はしない）。
+  const [openMap, setOpenMap] = useState<Record<string, boolean>>({});
 
-  // 検索対象に、その部品にぶら下がる価格バリアントの社内品番も含める。
-  const variantNumbersOf = (r: PartsInventory) =>
-    (variantsByPart[r.id] ?? []).map((v) => v.part_number ?? "").join(" ");
+  const q = query.trim();
+
+  // 検索語が売り方の中身（仕入れ品番・車種・メーカー・売り方メモ）に一致した部品→一致した売り方id集合。
+  // これにヒットした部品は「最初から開く」＋一致行を目立たせる。
+  const variantMatches = useMemo(() => {
+    const map = new Map<string, Set<string>>();
+    if (q === "") return map;
+    const needle = normalize(q);
+    for (const r of rows) {
+      const set = new Set<string>();
+      for (const v of variantsByPart[r.id] ?? []) {
+        const hay = normalize(
+          `${v.part_number ?? ""} ${(v.vehicle_tags ?? []).join(" ")} ${v.maker ?? ""} ${v.note ?? ""}`,
+        );
+        if (hay.includes(needle)) set.add(v.id);
+      }
+      if (set.size > 0) map.set(r.id, set);
+    }
+    return map;
+  }, [rows, variantsByPart, q]);
 
   // 並び順は自動（サーバーが「カテゴリ順→社内品番→管理名」で並べて渡す）。手動並べ替えは廃止。
 
@@ -138,18 +158,16 @@ export default function PartsInventoryTable({
     } else if (descendantSet) {
       list = list.filter((r) => r.category_id !== null && descendantSet.has(r.category_id));
     }
-    const q = query.trim();
     if (q) {
       const needle = normalize(q);
-      list = list.filter((r) =>
-        normalize(
-          `${r.name} ${r.display_name ?? ""} ${r.supplier ?? ""} ${variantNumbersOf(r)}`,
-        ).includes(needle),
+      list = list.filter(
+        (r) =>
+          normalize(`${r.name} ${r.display_name ?? ""} ${r.supplier ?? ""}`).includes(needle) ||
+          variantMatches.has(r.id),
       );
     }
     return list;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows, query, onlyReorder, onlyTracked, variantsByPart, selectedCategory, descendantSet]);
+  }, [rows, q, onlyReorder, onlyTracked, variantMatches, selectedCategory, descendantSet]);
 
   // 検索・フィルタ中かどうか（件数テキストの出し分けに使う）。並びは常に自動。
   const isFiltering =
@@ -158,6 +176,20 @@ export default function PartsInventoryTable({
     query.trim().length > 0 ||
     selectedCategory !== null;
   const displayRows = filtered;
+
+  // 売り方（仕入れ品番行）の開閉。2件以上の部品だけ「たたむ」対象。
+  const isCollapsible = (id: string) => (variantsByPart[id]?.length ?? 0) >= 2;
+  // 既定: 検索で売り方がヒットした部品は開く。それ以外はたたむ。ユーザー操作(openMap)が最優先。
+  const defaultOpen = (id: string) => variantMatches.has(id);
+  const isOpen = (id: string) => openMap[id] ?? defaultOpen(id);
+  function setAllExpanded(open: boolean) {
+    const next: Record<string, boolean> = {};
+    for (const r of displayRows) if (isCollapsible(r.id)) next[r.id] = open;
+    setOpenMap(next);
+  }
+  function toggleOpen(id: string) {
+    setOpenMap((prev) => ({ ...prev, [id]: !(prev[id] ?? defaultOpen(id)) }));
+  }
 
   async function handleDelete(row: PartsInventory) {
     if (
@@ -229,6 +261,23 @@ export default function PartsInventoryTable({
         >
           追跡する部品のみ
         </span>
+        {/* 仕入れ品番（売り方）の一括開閉。2件以上ある部品だけ対象。 */}
+        <span className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setAllExpanded(true)}
+            className="wos-btn-ghost wos-btn-xs"
+          >
+            すべて開く
+          </button>
+          <button
+            type="button"
+            onClick={() => setAllExpanded(false)}
+            className="wos-btn-ghost wos-btn-xs"
+          >
+            すべてたたむ
+          </button>
+        </span>
         <label className="text-xs text-[var(--color-ink-mid)] flex items-center gap-2 ml-auto cursor-pointer">
           <input
             type="checkbox"
@@ -277,6 +326,9 @@ export default function PartsInventoryTable({
                   variants={variantsByPart[r.id] ?? []}
                   thumbnailUrl={thumbnailByPart[r.id] ?? null}
                   busy={busy}
+                  open={isOpen(r.id)}
+                  matchedVariantIds={variantMatches.get(r.id) ?? null}
+                  onToggleOpen={() => toggleOpen(r.id)}
                   onStockIn={(row) => setDialog({ kind: "in", row })}
                   onAdjust={(row) => setDialog({ kind: "adjust", row })}
                   onDelete={handleDelete}
@@ -320,6 +372,9 @@ function PartBody({
   variants,
   thumbnailUrl,
   busy,
+  open,
+  matchedVariantIds,
+  onToggleOpen,
   onStockIn,
   onAdjust,
   onDelete,
@@ -329,6 +384,11 @@ function PartBody({
   variants: PartsInventoryVariant[];
   thumbnailUrl: string | null;
   busy: boolean;
+  // 売り方が2件以上のとき、開いているか（1件以下は常時表示でこの値は無視）。
+  open: boolean;
+  // 検索で一致した売り方id（目立たせる）。検索していない/一致なしは null。
+  matchedVariantIds: Set<string> | null;
+  onToggleOpen: () => void;
   onStockIn: (row: PartsInventory) => void;
   onAdjust: (row: PartsInventory) => void;
   onDelete: (row: PartsInventory) => void;
@@ -457,18 +517,35 @@ function PartBody({
         </td>
       </tr>
       {/* ぶら下がり価格（表示のみ・編集は編集画面で）。列数は 画像/部品名/原価/在庫/状態/操作 = 6。
-          先頭の画像列ぶんを空けて、部品名の下に価格をぶら下げる。 */}
-      <tr>
-        <td className="border-b border-[var(--color-line)]" />
-        <td
-          colSpan={5}
-          className="border-b border-[var(--color-line)] px-3 pb-2 pt-0"
-        >
-          <PriceHangers variants={variants} />
-        </td>
-      </tr>
+          先頭の画像列ぶんを空けて、部品名の下に価格をぶら下げる。
+          売り方0件＝何も出さない。1件＝そのまま表示。2件以上＝要約1行でたたみ、押すと開く。 */}
+      {variants.length > 0 && (
+        <tr>
+          <td className="border-b border-[var(--color-line)]" />
+          <td
+            colSpan={5}
+            className="border-b border-[var(--color-line)] px-3 pb-2 pt-0"
+          >
+            <PriceHangers
+              variants={variants}
+              collapsible={variants.length >= 2}
+              open={open}
+              matchedVariantIds={matchedVariantIds}
+              onToggle={onToggleOpen}
+            />
+          </td>
+        </tr>
+      )}
     </tbody>
   );
+}
+
+// 最安の仕入れ値（無ければ null）。要約表示・★最安 の両方で使う。
+function minCostOf(variants: PartsInventoryVariant[]): number | null {
+  const costs = variants
+    .map((v) => (v.cost_price == null ? null : Number(v.cost_price)))
+    .filter((c): c is number => c != null);
+  return costs.length > 0 ? Math.min(...costs) : null;
 }
 
 // 代表画像のサムネイル。画像が無い部品はプレースホルダー（枠だけの箱）を出し、
@@ -498,18 +575,48 @@ function Thumbnail({ url, name }: { url: string | null; name: string }) {
 }
 
 // 部品にぶら下がる価格の小さなリスト。全車種共通（車種空）→ 車種別。表示のみ。
-function PriceHangers({ variants }: { variants: PartsInventoryVariant[] }) {
-  if (variants.length === 0) {
-    return (
-      <span className="text-xs text-[var(--color-ink-light)]">価格未設定</span>
-    );
-  }
+//   collapsible=true（売り方2件以上）: 普段は要約1行にたたみ、押すと全売り方を開く。
+//   検索で一致した売り方（matchedVariantIds）は背景を付けて目立たせる。
+function PriceHangers({
+  variants,
+  collapsible,
+  open,
+  matchedVariantIds,
+  onToggle,
+}: {
+  variants: PartsInventoryVariant[];
+  collapsible: boolean;
+  open: boolean;
+  matchedVariantIds: Set<string> | null;
+  onToggle: () => void;
+}) {
   // 段階4: 1階原価＝有効な売り方の仕入れ値の最安値。その行に目印を付ける。
-  const costs = variants
-    .map((v) => (v.cost_price == null ? null : Number(v.cost_price)))
-    .filter((c): c is number => c != null);
-  const minCost = costs.length > 0 ? Math.min(...costs) : null;
-  return (
+  const minCost = minCostOf(variants);
+
+  // 2件以上のときは「要約1行（押すと開閉）」。1件のときはそのまま並べる。
+  const showSummary = collapsible;
+  const summary = (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-expanded={open}
+      className="flex w-full items-center gap-2 py-2 text-left text-xs text-[var(--color-ink-mid)] hover:text-[var(--color-ink)]"
+    >
+      <span className="text-[var(--color-ink-light)]">{open ? "▲" : "▼"}</span>
+      <span className="font-medium text-[var(--color-ink)]">
+        仕入れ品番 {variants.length}件
+      </span>
+      {minCost != null && (
+        <span className="text-[var(--color-ink-light)]">（最安 {formatYen(minCost)}）</span>
+      )}
+    </button>
+  );
+
+  if (showSummary && !open) {
+    return summary;
+  }
+
+  const rows = (
     <div className="flex flex-col gap-0.5">
       {variants.map((v) => {
         const isGeneral = v.vehicle_tags.length === 0;
@@ -519,11 +626,22 @@ function PriceHangers({ variants }: { variants: PartsInventoryVariant[] }) {
             : null;
         const cost = v.cost_price == null ? null : Number(v.cost_price);
         const isCheapest = minCost != null && cost != null && cost === minCost;
+        const isMatch = matchedVariantIds?.has(v.id) ?? false;
         return (
           <div
             key={v.id}
-            className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-[var(--color-ink-mid)]"
+            className={`flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-[var(--color-ink-mid)] ${
+              isMatch ? "rounded bg-amber-100 px-1 -mx-1" : ""
+            }`}
           >
+            {isMatch && (
+              <span
+                className="text-[10px] font-medium text-[var(--color-accent)]"
+                title="検索に一致した売り方"
+              >
+                一致
+              </span>
+            )}
             <span
               className={`inline-block min-w-[7rem] ${
                 isGeneral
@@ -561,6 +679,17 @@ function PriceHangers({ variants }: { variants: PartsInventoryVariant[] }) {
         );
       })}
     </div>
+  );
+
+  // 2件以上（collapsible）で開いているとき: 要約（押すと閉じる）＋全売り方。
+  // 1件のとき: 行だけ（たたまない）。
+  return showSummary ? (
+    <div>
+      {summary}
+      {rows}
+    </div>
+  ) : (
+    rows
   );
 }
 
