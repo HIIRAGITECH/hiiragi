@@ -88,13 +88,15 @@ export const MENU_COLS: SheetCol[] = [
 ];
 
 // 数値の表示形式（桁区切り等）。毎回設定してよい（ユーザーの見た目には干渉しない）。
+// 掛率(%) は固定小数書式（0.#）だと整数が「90.」に見えるため、ここでは書式を持たせず
+// buildColumnFormatRequests 側で「自動（General）」書式に明示クリアする（整数=90 / 端数=85.5）。
 export function numberPattern(kind: ColKind): string | null {
   switch (kind) {
     case "yen":
     case "int":
       return "#,##0";
     case "percent":
-      return "0.#"; // 掛率は％数値（80 / 95.5）
+      return null; // 掛率は自動（General）書式＝整数は「90」、端数は「85.5」。
     default:
       return null;
   }
@@ -130,13 +132,27 @@ export function buildColumnFormatRequests(
   const hasData = dataEnd > dataStart;
 
   // 数値の表示形式。
+  //   掛率(%) は「自動（General）」書式にする＝整数は「90」、端数は「85.5」。
+  //   固定小数書式（0.# 等）だと整数が「90.」に見えてしまうため。既存の固定書式を消すには
+  //   fields に numberFormat を指定しつつ cell 側に numberFormat を持たせない（＝クリア＝自動）。
   if (hasData) {
     cols.forEach((c, i) => {
+      const range = { sheetId, startRowIndex: dataStart, endRowIndex: dataEnd, startColumnIndex: i, endColumnIndex: i + 1 };
+      if (c.kind === "percent") {
+        reqs.push({
+          repeatCell: {
+            range,
+            cell: { userEnteredFormat: {} },
+            fields: "userEnteredFormat.numberFormat",
+          },
+        });
+        return;
+      }
       const pat = numberPattern(c.kind);
       if (!pat) return;
       reqs.push({
         repeatCell: {
-          range: { sheetId, startRowIndex: dataStart, endRowIndex: dataEnd, startColumnIndex: i, endColumnIndex: i + 1 },
+          range,
           cell: { userEnteredFormat: { numberFormat: { type: "NUMBER", pattern: pat } } },
           fields: "userEnteredFormat.numberFormat",
         },
