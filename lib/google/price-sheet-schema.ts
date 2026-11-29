@@ -12,7 +12,9 @@ export type DropdownKey =
   | "workCat"
   | "track"
   | "show"
-  | "tax";
+  | "tax"
+  | "partDelete"
+  | "menuDelete";
 
 export type FieldScope = "part" | "variant" | "menu";
 export type SheetCol = {
@@ -33,7 +35,9 @@ export const PART_COLS: SheetCol[] = [
   { header: "カテゴリ(大)", kind: "text", dropdown: "partCatBig" },
   { header: "カテゴリ(中)", kind: "text", dropdown: "partCatMid" },
   { header: "カテゴリ(小)", kind: "text", dropdown: "partCatSmall" },
-  { header: "社内品番", kind: "text", protected: true }, // 自動採番・表示専用（取り込まない）
+  // 社内品番 ＝ 部品の「名札」。編集可。空なら自動採番、書けばその部品の社内品番（名札）。
+  // 名札の一致・付け替え・切り出しは buildPlan が特別扱いするため field には載せない（通常の列差分に乗せない）。
+  { header: "社内品番", kind: "text" },
   { header: "管理名", kind: "text", field: { scope: "part", key: "name", label: "管理名" } },
   { header: "表示名", kind: "text", field: { scope: "part", key: "display_name", label: "表示名" } },
   { header: "寸法", kind: "text", field: { scope: "part", key: "dimension", label: "寸法" } },
@@ -48,12 +52,17 @@ export const PART_COLS: SheetCol[] = [
   { header: "売り方メモ", kind: "text", field: { scope: "variant", key: "note", label: "売り方メモ" } },
   { header: "在庫数", kind: "int", protected: true },
   { header: "確保数", kind: "int", protected: true },
+  // 棚卸数・入庫数は「操作」列（ふだんは空・書き出し時は常に空）。通常の列差分には乗せず buildPlan が特別扱い。
+  { header: "棚卸数", kind: "int" },
+  { header: "入庫数", kind: "int" },
   { header: "在庫を追跡", kind: "text", dropdown: "track", field: { scope: "part", key: "track_stock", label: "在庫を追跡" } },
   { header: "発注点", kind: "int", field: { scope: "part", key: "reorder_point", label: "発注点" } },
   { header: "仕入先", kind: "text", field: { scope: "part", key: "supplier", label: "仕入先" } },
   { header: "単位", kind: "text", field: { scope: "part", key: "unit", label: "単位" } },
   { header: "明細に出す", kind: "text", dropdown: "show", field: { scope: "part", key: "show_in_detail", label: "明細に出す" } },
   { header: "部品メモ", kind: "text", field: { scope: "part", key: "memo", label: "部品メモ" } },
+  // 削除（操作列・ドロップダウン）。「仕入れ品番を削除」＝その売り方を削除／「部品ごと削除」＝部品を削除。
+  { header: "削除", kind: "text", dropdown: "partDelete" },
   { header: "部品ID", kind: "text", hidden: true, protected: true, id: "partId" },
   { header: "売り方ID", kind: "text", hidden: true, protected: true, id: "variantId" },
   { header: "部品の更新日時", kind: "text", hidden: true, protected: true },
@@ -72,6 +81,8 @@ export const MENU_COLS: SheetCol[] = [
   { header: "掛率(%)", kind: "percent", field: { scope: "menu", key: "markup_rate", label: "掛率" } },
   { header: "税区分", kind: "text", dropdown: "tax", field: { scope: "menu", key: "tax_category", label: "税区分" } },
   { header: "紐づく部品名", kind: "text", protected: true },
+  // 削除（操作列・ドロップダウン）。「削除」でそのメニューを削除（アプリのソフトデリートと同じ）。
+  { header: "削除", kind: "text", dropdown: "menuDelete" },
   { header: "メニューID", kind: "text", hidden: true, protected: true, id: "menuId" },
   { header: "更新日時", kind: "text", hidden: true, protected: true },
 ];

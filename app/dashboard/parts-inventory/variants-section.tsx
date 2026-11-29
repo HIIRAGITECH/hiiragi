@@ -1,8 +1,12 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useRef, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
 import type { PartsInventoryVariant } from "@/lib/types";
 import { markupRateToPercent, variantBusinessPrice } from "@/lib/parts/pricing";
+import { reparentVariant } from "./actions";
+
+export type MoveTargetPart = { id: string; name: string; internal_code: string | null };
 
 type Slot = {
   // フィールド名を一意化するためのキー。既存は variant.id、新規は new_<n>。
@@ -32,11 +36,16 @@ function initialToSlots(initial: PartsInventoryVariant[]): Slot[] {
 export function VariantEditorFields({
   initial,
   seedEmpty = false,
+  partId,
+  otherParts = [],
 }: {
   initial: PartsInventoryVariant[];
   // 新規登録で使うとき true。価格カードが 0 枚なら空の車種空カードを1枚だけ初期表示する
   // （「部品は必ず価格を持つ」運用を維持し、開いた瞬間に1枚並んでいる状態にする）。
   seedEmpty?: boolean;
+  // 編集時のみ: この部品の id と、付け替え先の候補（他の部品）。渡されたときだけ「別の部品へ移す」を出す。
+  partId?: string;
+  otherParts?: MoveTargetPart[];
 }) {
   const [slots, setSlots] = useState<Slot[]>(() => {
     const s = initialToSlots(initial);
@@ -79,6 +88,8 @@ export function VariantEditorFields({
             key={slot.key}
             slot={slot}
             onRemove={() => removeCard(slot.key)}
+            partId={partId}
+            otherParts={otherParts}
           />
         ))}
       </div>
@@ -106,7 +117,17 @@ export function VariantEditorFields({
 // 価格カード 1 枚。フィールド名は card_<key>_* で一意化し、1フォーム一括送信に乗せる。
 // 値の保持は各入力コンポーネント内部（uncontrolled 相当）。削除は state から外すだけで、
 // 確定（DB ソフト削除）は下の「更新する」で行う。
-function PriceCard({ slot, onRemove }: { slot: Slot; onRemove: () => void }) {
+function PriceCard({
+  slot,
+  onRemove,
+  partId,
+  otherParts = [],
+}: {
+  slot: Slot;
+  onRemove: () => void;
+  partId?: string;
+  otherParts?: MoveTargetPart[];
+}) {
   const v = slot.variant;
   const prefix = `card_${slot.key}_`;
 
@@ -171,7 +192,7 @@ function PriceCard({ slot, onRemove }: { slot: Slot; onRemove: () => void }) {
         </p>
       </div>
 
-      <div>
+      <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
           onClick={onRemove}
@@ -179,8 +200,69 @@ function PriceCard({ slot, onRemove }: { slot: Slot; onRemove: () => void }) {
         >
           このカードを削除
         </button>
+        {/* 既存カードのみ・付け替え先候補があるときだけ「別の部品へ移す」を出す。 */}
+        {slot.id && partId && otherParts.length > 0 && (
+          <MoveToPart variantId={slot.id} otherParts={otherParts} />
+        )}
       </div>
     </div>
+  );
+}
+
+// 既存の売り方（カード）を別の部品へ付け替えるミニUI。即時反映（本体フォームの一括保存とは独立）。
+function MoveToPart({
+  variantId,
+  otherParts,
+}: {
+  variantId: string;
+  otherParts: MoveTargetPart[];
+}) {
+  const router = useRouter();
+  const [open, setOpen] = useState(false);
+  const [target, setTarget] = useState("");
+  const [pending, startTransition] = useTransition();
+  const [error, setError] = useState<string | null>(null);
+
+  function doMove() {
+    if (!target) return;
+    setError(null);
+    startTransition(async () => {
+      const res = await reparentVariant(variantId, target);
+      if ("error" in res) {
+        setError(res.error);
+        return;
+      }
+      setOpen(false);
+      router.refresh();
+    });
+  }
+
+  if (!open) {
+    return (
+      <button type="button" onClick={() => setOpen(true)} className="wos-btn-ghost wos-btn-sm">
+        別の部品へ移す
+      </button>
+    );
+  }
+  return (
+    <span className="flex flex-wrap items-center gap-2">
+      <select className="wos-input" value={target} onChange={(e) => setTarget(e.target.value)} disabled={pending}>
+        <option value="">移動先の部品を選ぶ…</option>
+        {otherParts.map((p) => (
+          <option key={p.id} value={p.id}>
+            {p.internal_code ? `[${p.internal_code}] ` : ""}
+            {p.name}
+          </option>
+        ))}
+      </select>
+      <button type="button" onClick={doMove} disabled={pending || !target} className="wos-btn wos-btn-sm">
+        {pending ? "移動中…" : "移す"}
+      </button>
+      <button type="button" onClick={() => { setOpen(false); setError(null); }} disabled={pending} className="wos-btn-ghost wos-btn-sm">
+        やめる
+      </button>
+      {error && <span className="text-xs text-[var(--color-warn)]">{error}</span>}
+    </span>
   );
 }
 

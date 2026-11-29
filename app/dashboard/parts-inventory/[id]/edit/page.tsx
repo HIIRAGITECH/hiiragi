@@ -56,6 +56,20 @@ export default async function EditPartPage(props: {
   const variants = (variantsData ?? []) as PartsInventoryVariant[];
   const categories = (categoriesData ?? []) as PartCategory[];
 
+  // 付け替え先の候補（この部品以外の有効部品）。社内品番・名前で選ぶ。
+  const { data: otherPartsData } = await supabase
+    .from("parts_inventory")
+    .select("id, name, internal_code")
+    .eq("user_id", user!.id)
+    .is("deleted_at", null)
+    .neq("id", id)
+    .order("name", { ascending: true });
+  const otherParts = (otherPartsData ?? []) as {
+    id: string;
+    name: string;
+    internal_code: string | null;
+  }[];
+
   // 商品画像（署名付きURL付き）。notFound の後に取る＝存在しない部品では無駄に署名しない。
   const images = await loadPartImages(user!.id, initial.id);
 
@@ -90,7 +104,7 @@ export default async function EditPartPage(props: {
             submitLabel="更新する"
             cancelHref="/dashboard/parts-inventory"
           >
-            <VariantEditorFields initial={variants} />
+            <VariantEditorFields initial={variants} partId={initial.id} otherParts={otherParts} />
           </PartForm>
         </div>
       </div>

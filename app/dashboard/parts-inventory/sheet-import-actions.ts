@@ -88,12 +88,19 @@ export async function loadImportPlan(): Promise<LoadPlanResult> {
       };
     }
 
-    const [partsRes, variantsRes, catsRes, menusRes, wcatsRes] = await Promise.all([
+    const [partsRes, variantsRes, catsRes, menusRes, wcatsRes, delCodesRes] = await Promise.all([
       supabase.from("parts_inventory").select("*").eq("user_id", user.id).is("deleted_at", null),
       supabase.from("parts_inventory_variants").select("*").eq("user_id", user.id).is("deleted_at", null),
       supabase.from("part_categories").select("*").eq("user_id", user.id),
       supabase.from("work_menu_items").select("*").eq("user_id", user.id).is("deleted_at", null),
       supabase.from("work_item_categories").select("*").eq("user_id", user.id).is("deleted_at", null),
+      // 削除済み部品の社内品番（重複チェック用。DBの一意制約は削除済みも含むため）。
+      supabase
+        .from("parts_inventory")
+        .select("name, internal_code")
+        .eq("user_id", user.id)
+        .not("deleted_at", "is", null)
+        .not("internal_code", "is", null),
     ]);
 
     const plan = buildPlan({
@@ -107,6 +114,9 @@ export async function loadImportPlan(): Promise<LoadPlanResult> {
       menus: (menusRes.data ?? []) as WorkMenuItem[],
       catIndex: buildCatIndex((catsRes.data ?? []) as PartCategory[]),
       workCats: (wcatsRes.data ?? []) as WorkItemCategory[],
+      deletedCodes: ((delCodesRes.data ?? []) as { name: string; internal_code: string | null }[])
+        .filter((r) => r.internal_code)
+        .map((r) => ({ code: r.internal_code as string, name: r.name })),
       url,
       multiple,
     });
@@ -149,13 +159,48 @@ export async function commitSheetImport(
       set: u.set,
       expected: u.expected,
     })),
-    new_parts: selection.newParts ?? [],
-    new_variants: selection.newVariants ?? [],
+    new_categories: (selection.newCategories ?? []).map((c) => ({ path: c.path })),
+    new_parts: (selection.newParts ?? []).map((p) => ({
+      part: p.part,
+      variants: p.variants,
+      internal_code: p.internalCode ?? null,
+      category_path: p.categoryPath ?? null,
+    })),
+    new_variants: (selection.newVariants ?? []).map((v) => ({ part_id: v.partId, variant: v.variant })),
+    reparents: (selection.reparents ?? []).map((r) => ({
+      variant_id: r.variantId,
+      to_part_id: r.toPartId,
+      variant: r.variant,
+      expected_part_id: r.expectedPartId,
+    })),
+    splits: (selection.splits ?? []).map((s) => ({
+      internal_code: s.internalCode,
+      part: s.part,
+      moves: s.moves.map((m) => ({ variant_id: m.variantId, variant: m.variant, expected_part_id: m.expectedPartId })),
+    })),
+    renames: (selection.renames ?? []).map((r) => ({ part_id: r.partId, to_code: r.toCode, expected_code: r.expectedCode })),
+    deletions: (selection.deletions ?? []).map((d) => ({ table: TABLE_BY_ENTITY[d.entity], id: d.targetId })),
+    stocktakes: (selection.stocktakes ?? []).map((s) => ({ part_id: s.partId, to_qty: s.toQty, expected_qty: s.expectedQty })),
+    stockins: (selection.stockins ?? []).map((s) => ({ part_id: s.partId, add_qty: s.addQty, unit_cost: s.unitCost, expected_qty: s.expectedQty })),
     new_menus: selection.newMenus ?? [],
+    reorder: selection.reorder
+      ? { parts: selection.reorder.parts, variants: selection.reorder.variants, menus: selection.reorder.menus }
+      : null,
   };
 
   const total =
-    payload.updates.length + payload.new_parts.length + payload.new_variants.length + payload.new_menus.length;
+    payload.updates.length +
+    payload.new_categories.length +
+    payload.new_parts.length +
+    payload.new_variants.length +
+    payload.reparents.length +
+    payload.splits.length +
+    payload.renames.length +
+    payload.deletions.length +
+    payload.stocktakes.length +
+    payload.stockins.length +
+    payload.new_menus.length +
+    (payload.reorder ? 1 : 0);
   if (total === 0) {
     return { ok: false, code: "error", message: "取り込む項目がありません。" };
   }
