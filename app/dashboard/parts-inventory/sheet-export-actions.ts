@@ -32,6 +32,9 @@ import {
   snapshotToRows,
   SHOW_TRUE,
   SHOW_FALSE,
+  DEL_VARIANT,
+  DEL_PART,
+  DEL_MENU,
 } from "@/lib/google/price-sheet-model";
 import { markupRateToPercent } from "@/lib/parts/pricing";
 import {
@@ -215,6 +218,7 @@ function buildMenuRows(menus: WorkMenuItem[], wcats: WorkItemCategory[], parts: 
     markupRateToPercent(m.markup_rate),
     TAX_LABEL[m.tax_category] ?? m.tax_category,
     m.linked_part_id ? partName.get(m.linked_part_id) ?? "" : "",
+    "", // 削除（操作列・書き出し時は常に空）
     m.id,
     jstDateTime(m.updated_at),
   ]);
@@ -287,6 +291,8 @@ export async function refreshPriceSheet(force = false): Promise<RefreshResult> {
       { header: "カテゴリ(中)", values: catIndex.midNames }, // E
       { header: "カテゴリ(小)", values: catIndex.smallNames }, // F
       { header: "作業カテゴリ", values: workCatNames }, // G
+      { header: "削除(部品)", values: [DEL_VARIANT, DEL_PART] }, // H
+      { header: "削除(メニュー)", values: [DEL_MENU] }, // I
     ];
     const maxLen = Math.max(...listCols.map((c) => c.values.length), 0);
     const listMatrix: CellValue[][] = [listCols.map((c) => c.header)];
@@ -303,6 +309,8 @@ export async function refreshPriceSheet(force = false): Promise<RefreshResult> {
       partCatMid: rangeFor(4, catIndex.midNames.length),
       partCatSmall: rangeFor(5, catIndex.smallNames.length),
       workCat: rangeFor(6, workCatNames.length),
+      partDelete: rangeFor(7, 2),
+      menuDelete: rangeFor(8, 1),
     };
 
     // ── 説明タブ（全面・警告のみ保護） ──
@@ -320,14 +328,31 @@ export async function refreshPriceSheet(force = false): Promise<RefreshResult> {
         "",
         "【編集して「シートから反映」でアプリに取り込めます】",
         "・部品／作業メニュータブの色付きでない列を直接編集 → アプリの「シートから反映」ボタンで取り込み。",
-        "・計算列（業販価格・粗利・在庫数・確保数・更新日時・ID）は編集しても取り込まれません（警告が出ます）。",
-        "・カテゴリ・在庫を追跡・明細に出す・税区分 はドロップダウンから選べます。",
-        "・行を消してもアプリからは削除されません（削除はアプリ側で行ってください）。",
+        "・計算列（原価・業販価格・粗利・在庫数・確保数・更新日時・ID）は編集しても取り込まれません（警告が出ます）。",
+        "・カテゴリ・在庫を追跡・明細に出す・税区分・削除 はドロップダウンから選べます。",
+        "",
+        "【社内品番は部品の「名札」です】",
+        "・社内品番が同じ行＝同じ部品です。空欄にすると反映時に自動で番号が付きます。",
+        "・新しい行に、既にある社内品番を書く → その部品に「仕入れ品番（売り方）」を足します。",
+        "・新しい行に、無い社内品番を書く → 新しい部品になります（同じ番号の行はまとめて1部品＋その行数ぶんの売り方）。",
+        "・既にある行の社内品番を、別の部品の番号に書き換える → その仕入れ品番をその部品へ「付け替え」ます。",
+        "・既にある行の社内品番を、無い番号に全部そろえて書き換える → その部品の社内品番が変わります。一部だけ変えると、その行が新しい部品に分かれます。",
+        "・社内品番はテナント内で重複できません（重複はエラー）。カテゴリの記号づけはアプリで行います（シートでは付けません）。",
+        "",
+        "【カテゴリ・削除・棚卸・入庫】",
+        "・カテゴリ（大／中／小）にリストに無い名前を書くと、反映時に新しいカテゴリを作ってから部品に付けます（3階層まで）。",
+        "・「削除」列 … 部品：『仕入れ品番を削除』でその売り方を、『部品ごと削除』で部品を削除。作業メニュー：『削除』でそのメニューを削除（アプリの削除と同じ）。",
+        "・「棚卸数」列 … 実際の在庫数を書くと、反映で在庫数をその数に合わせます（差を棚卸として記録）。",
+        "・「入庫数」列 … 入ってきた数を書くと、反映で在庫数にその数を足します（仕入れ値を単価として記録）。",
+        "・棚卸数と入庫数を同じ部品に両方書くと確認になります。行を消してもアプリからは削除されません（削除は「削除」列で）。",
+        "",
+        "【並び順】",
+        "・部品や売り方・メニューの行を並べ替えて反映すると、確認画面の「並び順も反映する」をONにしたときだけアプリの表示順に反映します。",
         "",
         "【ご注意】",
         "・「説明」「部品」「作業メニュー」タブはアプリが管理します。手の変更が未反映のまま「最新にする」を押すと確認が出ます。",
         "・「在庫_…」タブと、ご自身で追加したタブは上書きしません。",
-        "・金額の表示はアプリ画面と一致します（掛率は％表示、業販価格＝定価×掛率）。",
+        "・金額の表示はアプリ画面と一致します（掛率は％表示、業販価格＝定価×掛率）。原価は仕入れ値の最安値で自動です。",
       ],
     });
 

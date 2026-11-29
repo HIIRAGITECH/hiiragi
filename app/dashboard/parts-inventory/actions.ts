@@ -78,6 +78,9 @@ type PartPayload = {
   // 部品カテゴリ 段階2: 選ばれた末端カテゴリの id（未分類は null）。
   // ここでは raw の文字列を持つだけ。所有者検証は resolveCategoryId で行い、DB に入れる直前に確定する。
   category_id: string | null;
+  // 社内品番（名札）。空なら自動採番、手入力ならその値（テナント内一意）。
+  // 採番トリガとの競合を避けるため本体 insert/update には含めず、別途適用する（applyInternalCode）。
+  internal_code: string | null;
 };
 
 function readPartPayload(formData: FormData): PartPayload | { error: string } {
@@ -96,7 +99,33 @@ function readPartPayload(formData: FormData): PartPayload | { error: string } {
     memo: pickString(formData, "memo"),
     track_stock: pickBool(formData, "track_stock"),
     category_id: pickString(formData, "category_id"),
+    internal_code: pickString(formData, "internal_code"),
   };
+}
+
+// 社内品番（名札）を手入力値で上書きし、カウンタを前進させる（採番トリガとぶつからないよう本体更新とは別手順）。
+// internal_code の直接 UPDATE は採番トリガ（category_id 変更時のみ発火）を起こさない。
+// 空（null）のときは何もしない（＝新規は自動採番のまま／編集は現状維持）。
+async function applyInternalCode(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  userId: string,
+  partId: string,
+  rawCode: string | null,
+): Promise<{ error: string } | null> {
+  const code = (rawCode ?? "").trim();
+  if (code === "") return null;
+  const { error } = await supabase
+    .from("parts_inventory")
+    .update({ internal_code: code })
+    .eq("id", partId)
+    .eq("user_id", userId);
+  if (error) {
+    if (error.code === "23505") return { error: `社内品番「${code}」は既に使われています（テナント内で重複できません）。` };
+    return { error: `社内品番の更新に失敗しました: ${error.message}` };
+  }
+  // 「記号-記号-数字」の形ならカウンタを前進（自動採番とぶつからないように）。
+  await supabase.rpc("app_advance_part_counter", { p_user: userId, p_code: code });
+  return null;
 }
 
 // カテゴリ紐付けの安全化: 送られてきた category_id が「このユーザーが所有する存在するカテゴリ」の
@@ -162,10 +191,12 @@ export async function createPart(
     result.category_id,
   );
 
+  // 社内品番は採番トリガと競合するため本体 insert に含めない（下で別途適用）。
+  const { internal_code: manualCode, ...partCols } = result;
   const { data: inserted, error } = await supabase
     .from("parts_inventory")
     .insert({
-      ...result,
+      ...partCols,
       stock_quantity: initial_stock,
       display_order: nextOrder,
       user_id: user.id,
@@ -175,6 +206,10 @@ export async function createPart(
   if (error || !inserted) {
     return { error: `登録に失敗しました: ${error?.message ?? "unknown"}` };
   }
+
+  // 手入力の社内品番があれば自動採番を上書き（空なら自動のまま）。
+  const codeErr = await applyInternalCode(supabase, user.id, inserted.id, manualCode);
+  if (codeErr) return codeErr;
 
   // 二階建て化: 本体INSERTに続けて価格カード（売り方＝バリアント）を作る。
   // カードがあればカード配列順に複数INSERT。カードが1枚も無いときは「部品は必ず価格を持つ」運用を
@@ -355,13 +390,18 @@ export async function updatePartAndVariants(
   // カテゴリは所有者検証を通してから保存（不正・消滅は未分類）。
   body.category_id = await resolveCategoryId(supabase, user.id, body.category_id);
 
-  // ② 本体 update
+  // ② 本体 update（社内品番は採番トリガと競合するため本体更新に含めず、下で別途適用）。
+  const { internal_code: manualCode, ...bodyCols } = body;
   const { error: bodyErr } = await supabase
     .from("parts_inventory")
-    .update(body)
+    .update(bodyCols)
     .eq("id", id)
     .eq("user_id", user.id);
   if (bodyErr) return { error: `更新に失敗しました: ${bodyErr.message}` };
+
+  // 手入力の社内品番があれば上書き（空なら現状維持）。
+  const codeErr = await applyInternalCode(supabase, user.id, id, manualCode);
+  if (codeErr) return codeErr;
 
   // ③ 価格カードの突き合わせ。現在のアクティブなバリアント id 群を取得。
   const { data: existingRows } = await supabase
@@ -417,6 +457,69 @@ export async function updatePartAndVariants(
 
   revalidatePath("/dashboard/parts-inventory");
   redirect("/dashboard/parts-inventory");
+}
+
+// 仕入れ品番（売り方＝バリアント）を別の部品へ付け替える（シートの名札書き換えと同じ操作をアプリから）。
+// 原価の再計算は DB トリガ任せ（part_id 変更で新旧部品とも再計算）。汎用1部品1つの規則は付け替え後の状態で判定。
+export async function reparentVariant(
+  variantId: string,
+  toPartId: string,
+): Promise<{ error: string } | { success: true }> {
+  if (!variantId || !toPartId) return { error: "対象が指定されていません。" };
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { error: "認証エラー: 再度ログインしてください。" };
+
+  const { data: v } = await supabase
+    .from("parts_inventory_variants")
+    .select("id, part_id, vehicle_tags")
+    .eq("id", variantId)
+    .eq("user_id", user.id)
+    .is("deleted_at", null)
+    .maybeSingle();
+  if (!v) return { error: "対象の仕入れ品番が見つかりません。" };
+  if (v.part_id === toPartId) return { error: "すでにその部品に属しています。" };
+
+  const { data: target } = await supabase
+    .from("parts_inventory")
+    .select("id, name")
+    .eq("id", toPartId)
+    .eq("user_id", user.id)
+    .is("deleted_at", null)
+    .maybeSingle();
+  if (!target) return { error: "移動先の部品が見つかりません。" };
+
+  // 付け替えるのが全車種共通（車種空）なら、移動先に既に共通売り方が無いか確認（1部品に1つまで）。
+  const isGeneric = Array.isArray(v.vehicle_tags) && v.vehicle_tags.length === 0;
+  if (isGeneric) {
+    const { data: targetVars } = await supabase
+      .from("parts_inventory_variants")
+      .select("vehicle_tags")
+      .eq("part_id", toPartId)
+      .eq("user_id", user.id)
+      .is("deleted_at", null);
+    const generics = (targetVars ?? []).filter(
+      (x) => ((x.vehicle_tags as string[] | null) ?? []).length === 0,
+    ).length;
+    if (generics >= 1) {
+      return {
+        error:
+          "移動先には既に全車種共通の売り方があります（1部品に1つまで）。車種を指定するか、移動先の共通売り方を解消してください。",
+      };
+    }
+  }
+
+  const { error } = await supabase
+    .from("parts_inventory_variants")
+    .update({ part_id: toPartId })
+    .eq("id", variantId)
+    .eq("user_id", user.id);
+  if (error) return { error: `付け替えに失敗しました: ${error.message}` };
+
+  revalidatePath("/dashboard/parts-inventory");
+  return { success: true };
 }
 
 // 物理削除はしない（Step 3 で受注との連携が始まるため、過去の出庫履歴が孤立するのを避ける）。

@@ -29,10 +29,18 @@ import type {
   WorkMenuItem,
 } from "@/lib/types";
 import type {
+  Deletion,
   DiffField,
   ImportPlan,
+  NewCategory,
   NewItem,
+  Reparent,
+  Rename,
+  ReorderPlan,
   SetMap,
+  SplitOut,
+  StockIn,
+  Stocktake,
   UpdateItem,
 } from "@/lib/google/sheet-import-types";
 
@@ -44,6 +52,10 @@ import type {
 
 export const SHOW_TRUE = "出す";
 export const SHOW_FALSE = "出さない";
+// 削除列（部品タブ・作業メニュータブ）のプルダウン選択肢。
+export const DEL_VARIANT = "仕入れ品番を削除";
+export const DEL_PART = "部品ごと削除";
+export const DEL_MENU = "削除";
 export const CAT_SEP = " › ";
 export const TRACK_LABELS = { t: TRACK_TRUE, f: TRACK_FALSE };
 export const SHOW_LABELS = { t: SHOW_TRUE, f: SHOW_FALSE };
@@ -74,6 +86,11 @@ function normPath(path: string): string {
     .map((s) => s.trim())
     .filter(Boolean)
     .join(CAT_SEP);
+}
+
+// 似た名前の検出用のゆるい正規化（空白除去＋NFKC＋小文字）。カテゴリの全半角・空白違いを拾う。
+function normLoose(s: string): string {
+  return (s ?? "").normalize("NFKC").replace(/\s+/g, "").toLowerCase();
 }
 
 export function buildCatIndex(cats: PartCategory[]): CatIndex {
@@ -135,6 +152,28 @@ export function resolvePartCategoryCols(
   const id = idx.idByPath.get(normPath(path));
   if (!id) return { ok: false, message: `カテゴリ『${path}』はアプリにありません` };
   return { ok: true, id };
+}
+
+// 3列から category_id を解決。アプリに無い組み合わせはエラーにせず「作る新カテゴリのパス」を返す。
+//   3列とも空 → なし(null)。階層の飛び（大が空で下だけ 等）はエラー。
+export function resolvePartCategoryColsOrNew(
+  big: string | null,
+  mid: string | null,
+  small: string | null,
+  idx: CatIndex,
+): { ok: true; id: string | null; newPath: string[] | null } | { ok: false; message: string } {
+  const b = cleanText(big);
+  const m = cleanText(mid);
+  const s = cleanText(small);
+  if (!b && !m && !s) return { ok: true, id: null, newPath: null };
+  if (!b && (m || s)) return { ok: false, message: "カテゴリの「大」が空です（下の階層だけ入力されています）。" };
+  if (b && !m && s) return { ok: false, message: "カテゴリの「中」が空です（小だけ入力されています）。" };
+  const parts = [b as string];
+  if (m) parts.push(m);
+  if (s) parts.push(s);
+  const id = idx.idByPath.get(normPath(parts.join(CAT_SEP)));
+  if (id) return { ok: true, id, newPath: null };
+  return { ok: true, id: null, newPath: parts };
 }
 
 // ============================================================
@@ -315,12 +354,15 @@ export function partRowCells(
     v?.note ?? "",
     Number(p.stock_quantity),
     Number(p.reserved_quantity),
+    "", // 棚卸数（操作列・書き出し時は常に空）
+    "", // 入庫数（操作列・書き出し時は常に空）
     boolToLabel(p.track_stock, TRACK_TRUE, TRACK_FALSE),
     Number(p.reorder_point),
     p.supplier ?? "",
     p.unit ?? "",
     boolToLabel(p.show_in_detail, SHOW_TRUE, SHOW_FALSE),
     p.memo ?? "",
+    "", // 削除（操作列・書き出し時は常に空）
     p.id,
     v?.id ?? "",
     fmtDate(p.updated_at),
@@ -347,6 +389,14 @@ export type ParsedPartRow = {
   hasVariant: boolean;
   part: Canon;
   variant: Canon;
+  // 社内品番（名札）。空なら null。buildPlan が一致・付け替え・切り出し・採番に使う。
+  internalCode: string | null;
+  // カテゴリが「アプリに無い新しい組み合わせ」のとき、その名前パス（作成して付ける）。
+  categoryPath: string[] | null;
+  // 操作列。
+  stocktake: number | null; // 棚卸数（在庫数をこの数に）
+  stockin: number | null; // 入庫数（在庫数にこの数を足す）
+  deleteAction: "variant" | "part" | null; // 削除
   errors: string[];
 };
 
@@ -377,10 +427,14 @@ export function parsePartRow(
   // カテゴリ → category_id。新レイアウト（大/中/小 の3列）を優先し、
   // 旧レイアウト（「カテゴリ」1列＝パス）も読める（切替前のシート互換・未反映ガードでも使う）。
   let category_id: string | null = null;
+  let categoryPath: string[] | null = null;
   if (col.has("カテゴリ(大)") || col.has("カテゴリ(中)") || col.has("カテゴリ(小)")) {
-    const r = resolvePartCategoryCols(g("カテゴリ(大)"), g("カテゴリ(中)"), g("カテゴリ(小)"), catIndex);
-    if (r.ok) category_id = r.id;
-    else errors.push(r.message);
+    const r = resolvePartCategoryColsOrNew(g("カテゴリ(大)"), g("カテゴリ(中)"), g("カテゴリ(小)"), catIndex);
+    if (!r.ok) errors.push(r.message);
+    else {
+      category_id = r.id;
+      categoryPath = r.newPath;
+    }
   } else {
     const catRaw = cleanText(g("カテゴリ"));
     if (catRaw) {
@@ -452,12 +506,45 @@ export function parsePartRow(
     variant.maker != null ||
     variant.note != null;
 
+  // 社内品番（名札）。空なら null。
+  const internalCode = cleanText(g("社内品番"));
+
+  // 棚卸数（在庫数をこの数に）。空なら無し。負は入力エラー。
+  let stocktake: number | null = null;
+  const stRaw = g("棚卸数").trim();
+  if (stRaw !== "") {
+    const n = parseSheetNumber(stRaw);
+    if (n == null || n < 0) errors.push(`「棚卸数」は0以上の数で入力してください（${stRaw}）。`);
+    else stocktake = n;
+  }
+  // 入庫数（在庫数に足す）。空なら無し。0以下は入力エラー。
+  let stockin: number | null = null;
+  const inRaw = g("入庫数").trim();
+  if (inRaw !== "") {
+    const n = parseSheetNumber(inRaw);
+    if (n == null || n <= 0) errors.push(`「入庫数」は1以上の数で入力してください（${inRaw}）。`);
+    else stockin = n;
+  }
+  // 削除。
+  let deleteAction: "variant" | "part" | null = null;
+  const delRaw = g("削除").trim();
+  if (delRaw !== "") {
+    if (delRaw === DEL_VARIANT) deleteAction = "variant";
+    else if (delRaw === DEL_PART) deleteAction = "part";
+    else errors.push(`「削除」は空か「${DEL_VARIANT}」「${DEL_PART}」で入力してください（${delRaw}）。`);
+  }
+
   return {
     partId: g("部品ID").trim(),
     variantId,
     hasVariant,
     part,
     variant,
+    internalCode,
+    categoryPath,
+    stocktake,
+    stockin,
+    deleteAction,
     errors,
   };
 }
@@ -465,6 +552,7 @@ export function parsePartRow(
 export type ParsedMenuRow = {
   menuId: string;
   menu: Canon;
+  deleteMenu: boolean; // 削除列に「削除」
   errors: string[];
 };
 
@@ -507,7 +595,13 @@ export function parseMenuRow(
     markup_rate: markupPct != null && markupPct >= 0 ? markupPercentToRate(markupPct) : null,
     tax_category: tax_category ?? "taxable",
   };
-  return { menuId: g("メニューID").trim(), menu, errors };
+  let deleteMenu = false;
+  const delRaw = cleanText(g("削除"));
+  if (delRaw) {
+    if (delRaw === DEL_MENU) deleteMenu = true;
+    else errors.push(`「削除」は空か「${DEL_MENU}」で入力してください（${delRaw}）。`);
+  }
+  return { menuId: g("メニューID").trim(), menu, deleteMenu, errors };
 }
 
 // ============================================================
@@ -616,10 +710,31 @@ export function buildPlan(input: BuildPlanInput): ImportPlan {
     (partsByName.get(nk) ?? partsByName.set(nk, []).get(nk)!).push(p);
   }
 
+  // 社内品番（名札）→ 有効部品（テナント内一意）。付け替え・一致判定に使う。
+  const appPartByCode = new Map<string, PartsInventory>();
+  for (const p of input.parts) {
+    const c = normCode(p.internal_code ?? "");
+    if (c) appPartByCode.set(c, p);
+  }
+  // 既存カテゴリ名（全階層・ゆるい正規化）: 似た名前の注意用。
+  const existingCatLoose = new Map<string, string>();
+  for (const path of catIndex.allPaths)
+    for (const seg of path.split(CAT_SEP)) {
+      const l = normLoose(seg);
+      if (!existingCatLoose.has(l)) existingCatLoose.set(l, seg);
+    }
+
   const reflectUpdates: UpdateItem[] = [];
   const conflicts: UpdateItem[] = [];
+  const newCategoriesMap = new Map<string, NewCategory>();
   const newParts: NewItem[] = [];
   const newVariants: NewItem[] = [];
+  const reparents: Reparent[] = [];
+  const splits: SplitOut[] = [];
+  const renames: Rename[] = [];
+  const deletions: Deletion[] = [];
+  const stocktakes: Stocktake[] = [];
+  const stockins: StockIn[] = [];
   const newMenus: NewItem[] = [];
   const ambiguous: NewItem[] = [];
   const errors: ImportPlan["errors"] = [];
@@ -629,206 +744,347 @@ export function buildPlan(input: BuildPlanInput): ImportPlan {
   const seenPartIds = new Set<string>();
   const seenVariantIds = new Set<string>();
   const seenMenuIds = new Set<string>();
-  // シート行が参照する id が「アプリで削除済み」のとき ⑦ に振り分ける。
   const deletedRefs: ImportPlan["removed"] = [];
-  // 汎用売り方（車種空）1枚規則のチェック用: 売り方の vehicle_tags 変更後の値。
   const updatedTags = new Map<string, string[]>();
+  const deletedVariantIds = new Set<string>();
+  const deletedPartIds = new Set<string>();
+  const deletedMenuIds = new Set<string>();
 
-  // ── 部品タブ ──
-  const parsedParts = input.rowsPart
-    .filter((r) => r.some((c) => (c ?? "").toString().trim() !== ""))
-    .map((r) => parsePartRow(input.headersPart, r, catIndex));
+  const partKeys = Object.keys(PART_FIELD_LABELS);
+  const variantKeys = Object.keys(VARIANT_FIELD_LABELS);
+  const menuKeys = Object.keys(MENU_FIELD_LABELS);
 
-  // 既存部品ごとに行をまとめる（部品共通項目のマージ）。
-  const rowsByExistingPart = new Map<string, ParsedPartRow[]>();
-  const newRows: ParsedPartRow[] = [];
-  const variantIdCount = new Map<string, number>();
-  for (const pr of parsedParts) {
-    if (pr.variantId) variantIdCount.set(pr.variantId, (variantIdCount.get(pr.variantId) ?? 0) + 1);
+  // 新しいカテゴリのパスを登録（似た名前は注意）。既存は無視。
+  function registerNewCategory(path: string[]): void {
+    const key = normPath(path.join(CAT_SEP));
+    if (catIndex.idByPath.has(key) || newCategoriesMap.has(key)) return;
+    const leaf = path[path.length - 1];
+    const similar = existingCatLoose.get(normLoose(leaf));
+    const warning =
+      similar && similar !== leaf
+        ? `似た名前のカテゴリ「${similar}」があります。別物として新規作成します。`
+        : undefined;
+    newCategoriesMap.set(key, { key: `newcat:${newCategoriesMap.size}`, path, warning });
   }
 
-  for (const pr of parsedParts) {
+  type Row = { pr: ParsedPartRow; rowIndex: number };
+
+  // 既存売り方の更新を reflect/conflict に積む（名札=据え置き or rename 後の行）。
+  function emitVariantUpdate(pr: ParsedPartRow, partId: string, appPart: PartsInventory): void {
+    const appV = appVariantById.get(pr.variantId)!;
+    const appCanonV = canonVariantFromDb(appV);
+    const baseV = base?.variants[pr.variantId];
+    const { reflect: rf, conflict: cf } = diffFields(variantKeys, VARIANT_FIELD_LABELS, pr.variant, baseV, appCanonV, new Set(), ctx);
+    if (rf.length + cf.length === 0) {
+      unchangedCount += 1;
+      return;
+    }
+    const set: SetMap = {};
+    const expected: SetMap = {};
+    for (const fr of [...rf, ...cf]) {
+      set[fr.key] = (pr.variant[fr.key] ?? null) as SetMap[string];
+      expected[fr.key] = (appCanonV[fr.key] ?? null) as SetMap[string];
+    }
+    if ("vehicle_tags" in set) updatedTags.set(pr.variantId, (set.vehicle_tags as string[]) ?? []);
+    const item: UpdateItem = {
+      key: `variant:${pr.variantId}`,
+      entity: "variant",
+      targetId: pr.variantId,
+      title: `売り方: ${appPart.name}${(pr.variant.part_number as string) ? `（${pr.variant.part_number}）` : ""}`,
+      fields: [...rf, ...cf].map((f) => f.diff),
+      hasConflict: cf.length > 0,
+      set,
+      expected,
+    };
+    (item.hasConflict ? conflicts : reflectUpdates).push(item);
+  }
+
+  // ── 部品タブ（行インデックス付き＝並び順反映用） ──
+  const parsedParts: Row[] = input.rowsPart
+    .map((r, i) => ({ r, i }))
+    .filter(({ r }) => r.some((c) => (c ?? "").toString().trim() !== ""))
+    .map(({ r, i }) => ({ pr: parsePartRow(input.headersPart, r, catIndex), rowIndex: i }));
+
+  const rowsByExistingPart = new Map<string, Row[]>();
+  const newRows: Row[] = [];
+  const variantIdCount = new Map<string, number>();
+  for (const { pr } of parsedParts) {
+    if (pr.variantId) variantIdCount.set(pr.variantId, (variantIdCount.get(pr.variantId) ?? 0) + 1);
+  }
+  for (const row of parsedParts) {
+    const { pr } = row;
     if (pr.partId && appPartById.has(pr.partId)) {
-      (rowsByExistingPart.get(pr.partId) ?? rowsByExistingPart.set(pr.partId, []).get(pr.partId)!).push(pr);
+      (rowsByExistingPart.get(pr.partId) ?? rowsByExistingPart.set(pr.partId, []).get(pr.partId)!).push(row);
     } else if (pr.partId && base?.parts[pr.partId]) {
-      // 控えには有るがアプリの現役に無い＝アプリで削除済み。新規扱いにせず ⑦ へ。
       deletedRefs.push({ title: `部品: ${base.parts[pr.partId].name}（アプリで削除済み）` });
       seenPartIds.add(pr.partId);
     } else {
-      newRows.push(pr);
+      newRows.push(row);
     }
   }
 
-  // 既存部品の更新（部品共通 + 各売り方）。
+  // この部品に属する「自分の売り方ID」を持つ行か（行コピーで重複した行は対象外）。
+  const ownsVariant = (pr: ParsedPartRow, partId: string): boolean =>
+    !!pr.variantId &&
+    appVariantById.has(pr.variantId) &&
+    appVariantById.get(pr.variantId)!.part_id === partId &&
+    (variantIdCount.get(pr.variantId) ?? 0) <= 1;
+
+  // ===== 既存部品 =====
   for (const [partId, rows] of rowsByExistingPart) {
     seenPartIds.add(partId);
     const appPart = appPartById.get(partId)!;
     const appCanonPart = canonPartFromDb(appPart);
     const basePart = base?.parts[partId];
+    for (const { pr } of rows) for (const e of pr.errors) errors.push({ title: appPart.name, message: e });
 
-    // 行エラー（部品名欠落等）はまとめて要確認へ。
-    for (const r of rows) for (const e of r.errors) errors.push({ title: `${appPart.name}`, message: e });
+    // --- 削除（部品ごと削除は最優先・他の操作はスキップ） ---
+    if (rows.some(({ pr }) => pr.deleteAction === "part")) {
+      deletions.push({ key: `del:part:${partId}`, entity: "part", targetId: partId, title: `部品を削除: ${appPart.name}` });
+      deletedPartIds.add(partId);
+      for (const v of appVariantsByPart.get(partId) ?? []) seenVariantIds.add(v.id);
+      for (const { pr } of rows) if (pr.variantId) seenVariantIds.add(pr.variantId);
+      continue;
+    }
 
-    // 部品共通フィールドのマージ（行ごとに値が違えば disagree）。
-    const partKeys = Object.keys(PART_FIELD_LABELS);
+    // --- 棚卸・入庫（部品単位） ---
+    const stRows = rows.filter(({ pr }) => pr.stocktake != null);
+    const inRows = rows.filter(({ pr }) => pr.stockin != null);
+    if (stRows.length && inRows.length) {
+      errors.push({ title: appPart.name, message: "同じ部品に「棚卸数」と「入庫数」の両方が入力されています。どちらか一方にしてください。" });
+    } else if (stRows.length) {
+      const vals = new Set(stRows.map(({ pr }) => pr.stocktake!));
+      if (vals.size > 1) errors.push({ title: appPart.name, message: "同じ部品の行で「棚卸数」が異なります。数を1つにそろえてください。" });
+      else {
+        const to = stRows[0].pr.stocktake!;
+        const from = Number(appPart.stock_quantity);
+        if (to !== from) stocktakes.push({ key: `st:${partId}`, partId, title: `棚卸: ${appPart.name}`, fromQty: from, toQty: to, expectedQty: from });
+        else unchangedCount += 1;
+      }
+    } else if (inRows.length) {
+      const vals = new Set(inRows.map(({ pr }) => pr.stockin!));
+      if (vals.size > 1) errors.push({ title: appPart.name, message: "同じ部品の行で「入庫数」が異なります。数を1つにそろえてください。" });
+      else {
+        const add = inRows[0].pr.stockin!;
+        const from = Number(appPart.stock_quantity);
+        const unitCost = (inRows[0].pr.variant.cost_price as number | null) ?? null;
+        stockins.push({ key: `in:${partId}`, partId, title: `入庫: ${appPart.name}`, fromQty: from, addQty: add, unitCost, expectedQty: from });
+      }
+    }
+
+    // --- 部品共通フィールド更新（＋新カテゴリ） ---
     const mergedPart: Canon = {};
     const disagree = new Set<string>();
     for (const k of partKeys) {
-      const vals = rows.map((r) => r.part[k]);
+      const vals = rows.map(({ pr }) => pr.part[k]);
       const allEq = vals.every((v) => eqVal(v, vals[0]));
       mergedPart[k] = vals[0];
       if (!allEq) disagree.add(k);
     }
-    const { reflect, conflict } = diffFields(partKeys, PART_FIELD_LABELS, mergedPart, basePart, appCanonPart, disagree, ctx);
-    if (reflect.length + conflict.length > 0) {
-      const set: SetMap = {};
-      const expected: SetMap = {};
-      for (const fr of [...reflect, ...conflict]) {
-        set[fr.key] = (mergedPart[fr.key] ?? null) as SetMap[string];
-        expected[fr.key] = (appCanonPart[fr.key] ?? null) as SetMap[string];
+    const catPaths = rows.map(({ pr }) => pr.categoryPath).filter((p): p is string[] => !!p);
+    let mergedCatPath: string[] | null = null;
+    if (catPaths.length > 0) {
+      const pathKeys = new Set(catPaths.map((p) => normPath(p.join(CAT_SEP))));
+      const targetKeys = new Set(rows.map(({ pr }) => (pr.categoryPath ? `NEW:${normPath(pr.categoryPath.join(CAT_SEP))}` : `ID:${pr.part.category_id ?? ""}`)));
+      if (pathKeys.size > 1 || targetKeys.size > 1) disagree.add("category_id");
+      else {
+        mergedCatPath = catPaths[0];
+        registerNewCategory(mergedCatPath);
+        mergedPart.category_id = appCanonPart.category_id; // 通常のカテゴリ差分を打ち消す（下で専用表示）
       }
-      const item: UpdateItem = {
-        key: `part:${partId}`,
-        entity: "part",
-        targetId: partId,
-        title: `部品: ${appPart.name}`,
-        fields: [...reflect, ...conflict].map((f) => f.diff),
-        hasConflict: conflict.length > 0,
-        set,
-        expected,
-      };
+    }
+    const { reflect, conflict } = diffFields(partKeys, PART_FIELD_LABELS, mergedPart, basePart, appCanonPart, disagree, ctx);
+    const setP: SetMap = {};
+    const expectedP: SetMap = {};
+    for (const fr of [...reflect, ...conflict]) {
+      setP[fr.key] = (mergedPart[fr.key] ?? null) as SetMap[string];
+      expectedP[fr.key] = (appCanonPart[fr.key] ?? null) as SetMap[string];
+    }
+    const fieldDiffs: DiffField[] = [...reflect, ...conflict].map((f) => f.diff);
+    const partHasConflict = conflict.length > 0;
+    if (mergedCatPath && !disagree.has("category_id")) {
+      setP.category_path = mergedCatPath as unknown as SetMap[string];
+      delete setP.category_id;
+      expectedP.category_id = (appCanonPart.category_id ?? null) as SetMap[string];
+      fieldDiffs.push({
+        label: "カテゴリ",
+        fromText: displayVal("category_id", appCanonPart.category_id, catIndex),
+        toText: `${mergedCatPath.join(CAT_SEP)}（新規作成）`,
+        conflict: false,
+      });
+    }
+    if (fieldDiffs.length > 0) {
+      const item: UpdateItem = { key: `part:${partId}`, entity: "part", targetId: partId, title: `部品: ${appPart.name}`, fields: fieldDiffs, hasConflict: partHasConflict, set: setP, expected: expectedP };
       (item.hasConflict ? conflicts : reflectUpdates).push(item);
     } else {
       unchangedCount += 1;
     }
 
-    // 各売り方行。
-    const variantKeys = Object.keys(VARIANT_FIELD_LABELS);
-    for (const r of rows) {
-      if (!r.hasVariant) continue;
-      // 既存売り方か（この部品に属する variantId）。
-      if (r.variantId && appVariantById.has(r.variantId) && appVariantById.get(r.variantId)!.part_id === partId && (variantIdCount.get(r.variantId) ?? 0) <= 1) {
-        seenVariantIds.add(r.variantId);
-        const appV = appVariantById.get(r.variantId)!;
-        const appCanonV = canonVariantFromDb(appV);
-        const baseV = base?.variants[r.variantId];
-        const { reflect: rf, conflict: cf } = diffFields(variantKeys, VARIANT_FIELD_LABELS, r.variant, baseV, appCanonV, new Set(), ctx);
-        if (rf.length + cf.length > 0) {
-          const set: SetMap = {};
-          const expected: SetMap = {};
-          for (const fr of [...rf, ...cf]) {
-            set[fr.key] = (r.variant[fr.key] ?? null) as SetMap[string];
-            expected[fr.key] = (appCanonV[fr.key] ?? null) as SetMap[string];
-          }
-          if ("vehicle_tags" in set) updatedTags.set(r.variantId, (set.vehicle_tags as string[]) ?? []);
-          const item: UpdateItem = {
-            key: `variant:${r.variantId}`,
-            entity: "variant",
-            targetId: r.variantId,
-            title: `売り方: ${appPart.name}${(r.variant.part_number as string) ? `（${r.variant.part_number}）` : ""}`,
-            fields: [...rf, ...cf].map((f) => f.diff),
-            hasConflict: cf.length > 0,
-            set,
-            expected,
-          };
-          (item.hasConflict ? conflicts : reflectUpdates).push(item);
+    // --- 売り方 ＋ 名札（付け替え・切り出し・名札変更） ---
+    const appCode = normCode(appPart.internal_code ?? "");
+    const stayRows: Row[] = [];
+    const reparentRows: { row: Row; toPart: PartsInventory }[] = [];
+    const newCodeGroups = new Map<string, { rows: Row[]; rawCode: string }>();
+    const attachRows: Row[] = []; // 自分の売り方IDを持たない＝この部品への売り方追加
+
+    for (const row of rows) {
+      const { pr } = row;
+      if (!pr.hasVariant) continue;
+      if (pr.deleteAction === "variant") {
+        if (ownsVariant(pr, partId)) {
+          deletions.push({ key: `del:var:${pr.variantId}`, entity: "variant", targetId: pr.variantId, title: `仕入れ品番を削除: ${appPart.name}${pr.variant.part_number ? `（${pr.variant.part_number}）` : ""}` });
+          deletedVariantIds.add(pr.variantId);
+          seenVariantIds.add(pr.variantId);
         } else {
-          unchangedCount += 1;
+          errors.push({ title: appPart.name, message: "「仕入れ品番を削除」は、既存の売り方の行で選んでください。" });
         }
-      } else if (r.variantId && base?.variants[r.variantId] && !appVariantById.has(r.variantId)) {
-        // 控えには有るがアプリの現役に無い売り方＝アプリで削除済み。新規扱いにせず ⑦ へ。
-        deletedRefs.push({
-          title: `売り方: ${base.variants[r.variantId].part_number ?? "（品番なし）"}（アプリで削除済み）`,
-        });
-        seenVariantIds.add(r.variantId);
-      } else {
-        // 売り方IDが重複（行コピー）/ 空 → この部品への売り方追加。
-        newVariants.push({
-          key: `newvar:${partId}:${newVariants.length}`,
-          kind: "new_variant",
-          title: `売り方追加 → ${appPart.name}`,
-          summary: summarizeVariant(r.variant),
-          needsChoice: false,
-          defaultAction: "attach",
-          attachPartId: partId,
-          candidates: [{ partId, label: appPart.name }],
-          variant: toSet(r.variant, variantKeys),
-        });
+        continue;
       }
+      if (!ownsVariant(pr, partId)) {
+        if (pr.variantId && base?.variants[pr.variantId] && !appVariantById.has(pr.variantId)) {
+          deletedRefs.push({ title: `売り方: ${base.variants[pr.variantId].part_number ?? "（品番なし）"}（アプリで削除済み）` });
+          seenVariantIds.add(pr.variantId);
+        } else {
+          attachRows.push(row);
+        }
+        continue;
+      }
+      seenVariantIds.add(pr.variantId);
+      const code = normCode(pr.internalCode ?? "");
+      if (!pr.internalCode || code === appCode) {
+        stayRows.push(row);
+        continue;
+      }
+      const other = appPartByCode.get(code);
+      if (other && other.id !== partId) {
+        reparentRows.push({ row, toPart: other });
+        continue;
+      }
+      const grp = newCodeGroups.get(code) ?? newCodeGroups.set(code, { rows: [], rawCode: pr.internalCode }).get(code)!;
+      grp.rows.push(row);
+    }
+
+    const ownNewCodeRows = [...newCodeGroups.values()].reduce((a, g) => a + g.rows.length, 0);
+    const ownRowCount = stayRows.length + reparentRows.length + ownNewCodeRows;
+    const isRename = stayRows.length === 0 && reparentRows.length === 0 && newCodeGroups.size === 1 && ownNewCodeRows === ownRowCount && ownRowCount > 0;
+
+    if (isRename) {
+      const grp = [...newCodeGroups.values()][0];
+      renames.push({ key: `rename:${partId}`, partId, title: `社内品番の変更: ${appPart.name}`, fromCode: appPart.internal_code ?? null, toCode: grp.rawCode.trim(), expectedCode: appPart.internal_code ?? null });
+      for (const row of grp.rows) emitVariantUpdate(row.pr, partId, appPart);
+    } else {
+      for (const grp of newCodeGroups.values()) {
+        const moves = grp.rows.map((row) => ({ variantId: row.pr.variantId, variant: toSet(row.pr.variant, variantKeys), expectedPartId: partId }));
+        splits.push({ key: `split:${partId}:${splits.length}`, internalCode: grp.rawCode.trim(), part: toSet(appCanonPart, partKeys), moves, title: `切り出し: ${appPart.name} → 新部品（社内品番 ${grp.rawCode.trim()}）` });
+      }
+      for (const row of stayRows) emitVariantUpdate(row.pr, partId, appPart);
+    }
+    for (const { row, toPart } of reparentRows) {
+      reparents.push({ key: `reparent:${row.pr.variantId}`, variantId: row.pr.variantId, toPartId: toPart.id, title: `付け替え: ${appPart.name} → ${toPart.name}`, variant: toSet(row.pr.variant, variantKeys), expectedPartId: partId });
+    }
+    for (const row of attachRows) {
+      newVariants.push({ key: `newvar:${partId}:${newVariants.length}`, kind: "new_variant", title: `仕入れ品番の追加 → ${appPart.name}`, summary: summarizeVariant(row.pr.variant), needsChoice: false, defaultAction: "attach", attachPartId: partId, candidates: [{ partId, label: appPart.name }], variant: toSet(row.pr.variant, variantKeys) });
     }
   }
 
-  // 新規行（partId 無し／アプリに存在しない）。
-  const variantKeys = Object.keys(VARIANT_FIELD_LABELS);
-  const partKeys = Object.keys(PART_FIELD_LABELS);
-  for (const r of newRows) {
-    if (r.errors.length > 0) {
-      for (const e of r.errors) errors.push({ title: r.part.name ? String(r.part.name) : "(名称未入力の行)", message: e });
+  // ===== 新規行（partId 無し／アプリに存在しない） =====
+  // 社内品番（名札）で分類: 既存に一致→売り方追加 / ブランド新番号→新部品にまとめ / 空→従来どおり。
+  const newByCode = new Map<string, { rows: Row[]; rawCode: string }>();
+  const plainNewRows: Row[] = [];
+  for (const row of newRows) {
+    const { pr } = row;
+    if (pr.errors.length > 0) {
+      for (const e of pr.errors) errors.push({ title: pr.part.name ? String(pr.part.name) : "(名称未入力の行)", message: e });
       continue;
     }
-    // 付け先推測: 仕入れ品番（2階 part_number）で照合。仕入れ品番が書いてある行は名前で照合しない。
-    // 仕入れ品番が空の行だけ、部品名で照合する。
+    if (pr.deleteAction || pr.stocktake != null || pr.stockin != null) {
+      errors.push({ title: pr.part.name ? String(pr.part.name) : "(新しい行)", message: "新しい行（部品ID無し）では削除・棚卸・入庫はできません。先に反映して登録してください。" });
+      continue;
+    }
+    const code = normCode(pr.internalCode ?? "");
+    if (code && appPartByCode.has(code)) {
+      const target = appPartByCode.get(code)!;
+      newVariants.push({ key: `newvar:code:${target.id}:${newVariants.length}`, kind: "new_variant", title: `仕入れ品番の追加 → ${target.name}`, summary: summarizeVariant(pr.variant), needsChoice: false, defaultAction: "attach", attachPartId: target.id, candidates: [{ partId: target.id, label: target.name }], variant: toSet(pr.variant, variantKeys) });
+      continue;
+    }
+    if (code) {
+      const grp = newByCode.get(code) ?? newByCode.set(code, { rows: [], rawCode: pr.internalCode! }).get(code)!;
+      grp.rows.push(row);
+      continue;
+    }
+    plainNewRows.push(row);
+  }
+
+  // 社内品番でまとめた新規部品（1部品＋複数売り方）。
+  for (const grp of newByCode.values()) {
+    const first = grp.rows[0].pr;
+    if (!first.part.display_name) {
+      errors.push({ title: first.part.name ? String(first.part.name) : "(新しい行)", message: "新規部品は「表示名」が必須です。" });
+      continue;
+    }
+    // 部品項目は先頭行。他の行と違えば注意（止めない）。
+    let differs = false;
+    for (const k of partKeys) {
+      if (grp.rows.some(({ pr }) => !eqVal(pr.part[k], first.part[k]))) differs = true;
+    }
+    if (first.categoryPath) registerNewCategory(first.categoryPath);
+    const variantRows = grp.rows.filter(({ pr }) => pr.hasVariant);
+    const variantsSet = (variantRows.length > 0 ? variantRows : [grp.rows[0]]).map(({ pr }) => toSet(pr.variant, variantKeys));
+    const noGeneric = variantsSet.length > 0 && variantsSet.every((v) => ((v.vehicle_tags as string[]) ?? []).length > 0);
+    const warnParts: string[] = [];
+    if (differs) warnParts.push("同じ社内品番の行で部品の項目（カテゴリ・管理名 等）が異なります。最初の行の値を使います。");
+    if (noGeneric) warnParts.push("この部品は車種指定のみです。車種が一致しない受注では価格が出ません（汎用の売り方がありません）。");
+    newParts.push({
+      key: `newpart:${newParts.length}`,
+      kind: "new_part",
+      title: `新規部品: ${first.part.name}（社内品番 ${grp.rawCode.trim()}）`,
+      summary: `${summarizePart(first.part)} / 売り方${variantsSet.length}件`,
+      needsChoice: false,
+      defaultAction: "new_part",
+      attachPartId: null,
+      candidates: [],
+      part: toSet(first.part, partKeys),
+      variants: variantsSet,
+      internalCode: grp.rawCode.trim(),
+      categoryPath: first.categoryPath ?? undefined,
+      warning: warnParts.length ? warnParts.join(" ") : undefined,
+    });
+  }
+
+  // 社内品番が空の新規行（従来どおり：仕入れ品番一致→追加 / 名前一致 / 2+候補 / それ以外は新規部品）。
+  for (const row of plainNewRows) {
+    const r = row.pr;
     let candidates: PartsInventory[] = [];
     const pn = r.variant.part_number ? normCode(String(r.variant.part_number)) : "";
-    if (pn) {
-      candidates = partsByPn.get(pn) ?? [];
-    } else {
-      candidates = partsByName.get(normCode(String(r.part.name))) ?? [];
-    }
+    if (pn) candidates = partsByPn.get(pn) ?? [];
+    else candidates = partsByName.get(normCode(String(r.part.name))) ?? [];
     if (candidates.length === 1) {
       const target = candidates[0];
-      newVariants.push({
-        key: `newvar:match:${target.id}:${newVariants.length}`,
-        kind: "new_variant",
-        title: `売り方追加 → ${target.name}`,
-        summary: summarizeVariant(r.variant),
-        needsChoice: false,
-        defaultAction: "attach",
-        attachPartId: target.id,
-        candidates: [{ partId: target.id, label: target.name }],
-        variant: toSet(r.variant, variantKeys),
-      });
+      newVariants.push({ key: `newvar:match:${target.id}:${newVariants.length}`, kind: "new_variant", title: `仕入れ品番の追加 → ${target.name}`, summary: summarizeVariant(r.variant), needsChoice: false, defaultAction: "attach", attachPartId: target.id, candidates: [{ partId: target.id, label: target.name }], variant: toSet(r.variant, variantKeys) });
     } else if (candidates.length >= 2) {
-      ambiguous.push({
-        key: `amb:${newParts.length}:${ambiguous.length}`,
-        kind: "new_part",
-        title: `新しい行: ${r.part.name}`,
-        summary: `${summarizePart(r.part)} / ${summarizeVariant(r.variant)}`,
-        needsChoice: true,
-        defaultAction: "new_part",
-        attachPartId: null,
-        candidates: candidates.map((c) => ({ partId: c.id, label: c.name })),
-        part: toSet(r.part, partKeys),
-        variant: toSet(r.variant, variantKeys),
-        warning: genericWarning(r.variant),
-      });
+      ambiguous.push({ key: `amb:${ambiguous.length}`, kind: "new_part", title: `新しい行: ${r.part.name}`, summary: `${summarizePart(r.part)} / ${summarizeVariant(r.variant)}`, needsChoice: true, defaultAction: "new_part", attachPartId: null, candidates: candidates.map((c) => ({ partId: c.id, label: c.name })), part: toSet(r.part, partKeys), variant: toSet(r.variant, variantKeys), warning: genericWarning(r.variant) });
     } else {
-      // 新規部品は表示名が必須（空なら入力エラー＝DB まで行かせない）。
       if (!r.part.display_name) {
-        errors.push({
-          title: r.part.name ? String(r.part.name) : "(名称未入力の行)",
-          message: "新規部品は「表示名」が必須です。",
-        });
+        errors.push({ title: r.part.name ? String(r.part.name) : "(名称未入力の行)", message: "新規部品は「表示名」が必須です。" });
         continue;
       }
-      newParts.push({
-        key: `newpart:${newParts.length}`,
-        kind: "new_part",
-        title: `新規部品: ${r.part.name}`,
-        summary: `${summarizePart(r.part)} / ${summarizeVariant(r.variant)}`,
-        needsChoice: false,
-        defaultAction: "new_part",
-        attachPartId: null,
-        candidates: [],
-        part: toSet(r.part, partKeys),
-        variant: toSet(r.variant, variantKeys),
-        warning: genericWarning(r.variant),
-      });
+      if (r.categoryPath) registerNewCategory(r.categoryPath);
+      newParts.push({ key: `newpart:${newParts.length}`, kind: "new_part", title: `新規部品: ${r.part.name}`, summary: `${summarizePart(r.part)} / ${summarizeVariant(r.variant)}`, needsChoice: false, defaultAction: "new_part", attachPartId: null, candidates: [], part: toSet(r.part, partKeys), variants: [toSet(r.variant, variantKeys)], internalCode: null, categoryPath: r.categoryPath ?? undefined, warning: genericWarning(r.variant) });
+    }
+  }
+
+  // 新社内品番の重複（別々の部品を同じ番号にしようとした）＝入力エラー。
+  {
+    const codeOwners = new Map<string, string[]>();
+    for (const rn of renames) (codeOwners.get(normCode(rn.toCode)) ?? codeOwners.set(normCode(rn.toCode), []).get(normCode(rn.toCode))!).push(rn.title);
+    for (const sp of splits) (codeOwners.get(normCode(sp.internalCode)) ?? codeOwners.set(normCode(sp.internalCode), []).get(normCode(sp.internalCode))!).push(sp.title);
+    for (const np of newParts) if (np.internalCode) (codeOwners.get(normCode(np.internalCode)) ?? codeOwners.set(normCode(np.internalCode), []).get(normCode(np.internalCode))!).push(np.title);
+    for (const [code, who] of codeOwners) {
+      if (who.length > 1) errors.push({ title: `社内品番 ${code}`, message: `同じ社内品番を複数の部品に付けようとしています（${who.join(" / ")}）。社内品番はテナント内で重複できません。` });
     }
   }
 
   // ── 作業メニュータブ ──
-  const menuKeys = Object.keys(MENU_FIELD_LABELS);
   const parsedMenus = input.rowsMenu
     .filter((r) => r.some((c) => (c ?? "").toString().trim() !== ""))
     .map((r) => parseMenuRow(input.headersMenu, r, workCatIdByName));
@@ -840,111 +1096,175 @@ export function buildPlan(input: BuildPlanInput): ImportPlan {
         for (const e of mr.errors) errors.push({ title: String(mr.menu.work_name), message: e });
         continue;
       }
+      if (mr.deleteMenu) {
+        deletions.push({ key: `del:menu:${mr.menuId}`, entity: "menu", targetId: mr.menuId, title: `メニューを削除: ${appMenuById.get(mr.menuId)!.work_name}` });
+        deletedMenuIds.add(mr.menuId);
+        continue;
+      }
       const appMenu = appMenuById.get(mr.menuId)!;
       const appCanon = canonMenuFromDb(appMenu);
       const baseMenu = base?.menus[mr.menuId];
       const { reflect, conflict } = diffFields(menuKeys, MENU_FIELD_LABELS, mr.menu, baseMenu, appCanon, new Set(), ctx);
       if (reflect.length + conflict.length > 0) {
-        // メニューは旧互換列の整合のため「項目単位」で全編集列を書き込む。
         const set = menuSetWithLegacy(mr.menu, workCatName);
         const expected: SetMap = {};
         for (const k of menuKeys) expected[k] = (appCanon[k] ?? null) as SetMap[string];
-        const item: UpdateItem = {
-          key: `menu:${mr.menuId}`,
-          entity: "menu",
-          targetId: mr.menuId,
-          title: `メニュー: ${appMenu.work_name}`,
-          fields: [...reflect, ...conflict].map((f) => f.diff),
-          hasConflict: conflict.length > 0,
-          set,
-          expected,
-        };
+        const item: UpdateItem = { key: `menu:${mr.menuId}`, entity: "menu", targetId: mr.menuId, title: `メニュー: ${appMenu.work_name}`, fields: [...reflect, ...conflict].map((f) => f.diff), hasConflict: conflict.length > 0, set, expected };
         (item.hasConflict ? conflicts : reflectUpdates).push(item);
       } else {
         unchangedCount += 1;
       }
     } else if (mr.menuId && base?.menus[mr.menuId]) {
-      // 控えには有るがアプリの現役に無いメニュー＝アプリで削除済み。新規扱いにせず ⑦ へ。
       deletedRefs.push({ title: `メニュー: ${base.menus[mr.menuId].work_name}（アプリで削除済み）` });
       seenMenuIds.add(mr.menuId);
     } else {
-      // メニューIDなし＝新規メニュー。
+      if (mr.deleteMenu) continue; // 新規行で削除指定＝無視
       if (mr.errors.length > 0) {
         for (const e of mr.errors) errors.push({ title: mr.menu.work_name ? String(mr.menu.work_name) : "(名称未入力のメニュー)", message: e });
         continue;
       }
-      newMenus.push({
-        key: `newmenu:${newMenus.length}`,
-        kind: "new_menu",
-        title: `新規メニュー: ${mr.menu.work_name}`,
-        summary: summarizeMenu(mr.menu, workCatName),
-        needsChoice: false,
-        defaultAction: "new_part",
-        attachPartId: null,
-        candidates: [],
-        menu: menuSetWithLegacy(mr.menu, workCatName),
-      });
+      newMenus.push({ key: `newmenu:${newMenus.length}`, kind: "new_menu", title: `新規メニュー: ${mr.menu.work_name}`, summary: summarizeMenu(mr.menu, workCatName), needsChoice: false, defaultAction: "new_part", attachPartId: null, candidates: [], menu: menuSetWithLegacy(mr.menu, workCatName) });
     }
   }
 
-  // ── 汎用売り方（車種空）1枚規則（アプリ checkSingleGeneral と同じ）──
-  // 取り込みで影響を受ける部品だけを対象に、反映後の有効な汎用売り方が2枚以上になるなら入力エラー。
+  // ── 汎用売り方（車種空）1枚規則（付け替え・切り出し・削除の後の状態で判定）──
   const affectedParts = new Set<string>();
   for (const vid of updatedTags.keys()) {
     const pid = appVariantById.get(vid)?.part_id;
     if (pid) affectedParts.add(pid);
   }
   for (const nv of newVariants) if (nv.attachPartId) affectedParts.add(nv.attachPartId);
+  for (const rp of reparents) affectedParts.add(rp.toPartId);
+  // 付け替え元の part_id → 行き先の part_id 対応（反映後の所属判定に使う）。
+  const movedTo = new Map<string, string>();
+  for (const rp of reparents) movedTo.set(rp.variantId, rp.toPartId);
+  for (const sp of splits) for (const m of sp.moves) movedTo.set(m.variantId, `split:${sp.key}`);
   for (const pid of affectedParts) {
+    if (deletedPartIds.has(pid)) continue;
     let generic = 0;
     for (const v of appVariantsByPart.get(pid) ?? []) {
+      if (deletedVariantIds.has(v.id)) continue;
+      if (movedTo.has(v.id) && movedTo.get(v.id) !== pid) continue; // この部品から出て行った
       const finalTags = updatedTags.has(v.id) ? updatedTags.get(v.id)! : v.vehicle_tags ?? [];
       if (finalTags.length === 0) generic += 1;
     }
     for (const nv of newVariants) {
       if (nv.attachPartId !== pid) continue;
-      const tags = (nv.variant?.vehicle_tags as string[]) ?? [];
-      if (tags.length === 0) generic += 1;
+      if (((nv.variant?.vehicle_tags as string[]) ?? []).length === 0) generic += 1;
+    }
+    for (const rp of reparents) {
+      if (rp.toPartId !== pid) continue;
+      if (((rp.variant.vehicle_tags as string[]) ?? []).length === 0) generic += 1;
     }
     if (generic >= 2) {
       const name = appPartById.get(pid)?.name ?? pid;
-      errors.push({
-        title: `部品: ${name}`,
-        message:
-          "全車種共通（車種を指定しない）の売り方は1部品に1つまでです。車種を指定するか、重複する車種空の売り方を解消してください。",
-      });
+      errors.push({ title: `部品: ${name}`, message: "全車種共通（車種を指定しない）の売り方は1部品に1つまでです。車種を指定するか、重複する車種空の売り方を解消してください。" });
     }
   }
 
-  // ── 削除検知（控えにあるがシートから消えた）＋ アプリで削除済みの参照（⑦） ──
+  // ── 削除検知（控えにあるがシートから消えた）＋ アプリで削除済みの参照 ──
   const removed: ImportPlan["removed"] = [...deletedRefs];
   if (base) {
     for (const [pid, c] of Object.entries(base.parts)) {
       if (!seenPartIds.has(pid) && appPartById.has(pid)) removed.push({ title: `部品: ${c.name}` });
     }
     for (const [vid, c] of Object.entries(base.variants)) {
-      if (!seenVariantIds.has(vid) && appVariantById.has(vid)) {
-        removed.push({ title: `売り方: ${c.part_number ?? "（品番なし）"}` });
-      }
+      if (!seenVariantIds.has(vid) && appVariantById.has(vid)) removed.push({ title: `売り方: ${c.part_number ?? "（品番なし）"}` });
     }
     for (const [mid, c] of Object.entries(base.menus)) {
       if (!seenMenuIds.has(mid) && appMenuById.has(mid)) removed.push({ title: `メニュー: ${c.work_name}` });
     }
   }
 
+  // ── 並び順（シートの出現順）を計算（チェックONのときのみ反映・変更件数を表示） ──
+  const reorder = computeReorder(parsedParts, parsedMenus, appPartById, appVariantById, appMenuById, deletedPartIds, deletedVariantIds, deletedMenuIds);
+
+  const newCategories = [...newCategoriesMap.values()];
+
   return {
     reflectUpdates,
     conflicts,
+    newCategories,
     newParts,
     newVariants,
+    reparents,
+    splits,
+    renames,
+    deletions,
+    stocktakes,
+    stockins,
     newMenus,
     ambiguous,
     errors,
     unchangedCount,
     removed,
+    reorder: reorder.changedCount > 0 ? reorder : null,
     url: input.url,
     multiple: input.multiple,
   };
+}
+
+// シートの出現順から並び順プランを作る（部品順・部品内の売り方順・メニュー順）。
+// 対象はシートに現れた既存エンティティのみ。削除予定は除外。
+function computeReorder(
+  parsedParts: { pr: ParsedPartRow; rowIndex: number }[],
+  parsedMenus: ParsedMenuRow[],
+  appPartById: Map<string, PartsInventory>,
+  appVariantById: Map<string, PartsInventoryVariant>,
+  appMenuById: Map<string, WorkMenuItem>,
+  deletedPartIds: Set<string>,
+  deletedVariantIds: Set<string>,
+  deletedMenuIds: Set<string>,
+): ReorderPlan {
+  let changedCount = 0;
+  const countMismatch = (seq: string[], orderOf: (id: string) => number) => {
+    const byCur = [...seq].sort((a, b) => orderOf(a) - orderOf(b));
+    seq.forEach((id, i) => {
+      if (byCur[i] !== id) changedCount += 1;
+    });
+  };
+
+  // 部品順（各部品の初出行順）。
+  const partSeq: string[] = [];
+  const seenP = new Set<string>();
+  for (const { pr } of parsedParts) {
+    if (pr.partId && appPartById.has(pr.partId) && !deletedPartIds.has(pr.partId) && !seenP.has(pr.partId)) {
+      seenP.add(pr.partId);
+      partSeq.push(pr.partId);
+    }
+  }
+  const parts = partSeq.map((id, order) => ({ id, order }));
+  countMismatch(partSeq, (id) => appPartById.get(id)!.display_order);
+
+  // 部品内の売り方順。
+  const perPart = new Map<string, string[]>();
+  for (const { pr } of parsedParts) {
+    if (pr.variantId && appVariantById.has(pr.variantId) && !deletedVariantIds.has(pr.variantId)) {
+      const pid = appVariantById.get(pr.variantId)!.part_id;
+      if (deletedPartIds.has(pid)) continue;
+      const arr = perPart.get(pid) ?? perPart.set(pid, []).get(pid)!;
+      if (!arr.includes(pr.variantId)) arr.push(pr.variantId);
+    }
+  }
+  const variants: { id: string; order: number }[] = [];
+  for (const vids of perPart.values()) {
+    vids.forEach((id, order) => variants.push({ id, order }));
+    countMismatch(vids, (id) => appVariantById.get(id)!.display_order);
+  }
+
+  // メニュー順。
+  const menuSeq: string[] = [];
+  const seenM = new Set<string>();
+  for (const mr of parsedMenus) {
+    if (mr.menuId && appMenuById.has(mr.menuId) && !deletedMenuIds.has(mr.menuId) && !seenM.has(mr.menuId)) {
+      seenM.add(mr.menuId);
+      menuSeq.push(mr.menuId);
+    }
+  }
+  const menus = menuSeq.map((id, order) => ({ id, order }));
+  countMismatch(menuSeq, (id) => appMenuById.get(id)!.display_order);
+
+  return { parts, variants, menus, changedCount };
 }
 
 function summarizePart(c: Canon): string {
@@ -1036,12 +1356,20 @@ export function countUnapplied(plan: ImportPlan): number {
   return (
     plan.reflectUpdates.length +
     plan.conflicts.length +
+    plan.newCategories.length +
     plan.newParts.length +
     plan.newVariants.length +
+    plan.reparents.length +
+    plan.splits.length +
+    plan.renames.length +
+    plan.deletions.length +
+    plan.stocktakes.length +
+    plan.stockins.length +
     plan.newMenus.length +
     plan.ambiguous.length +
     plan.errors.length +
     plan.removed.length
+    // 並び順(reorder)は「未反映」には数えない（任意反映・opt-in のため）。
   );
 }
 

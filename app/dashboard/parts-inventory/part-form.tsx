@@ -121,14 +121,18 @@ export default function PartForm({
           </p>
         </div>
         <div>
-          <span className="wos-label">社内品番（自動）</span>
-          <div className="bg-[var(--color-cream)] border border-[var(--color-line)] px-3 py-2 text-sm text-[var(--color-ink-soft)]">
-            {isEdit
-              ? (initial?.internal_code ?? "（カテゴリ記号が未設定）")
-              : "登録後に自動で付きます"}
-          </div>
+          <label htmlFor="internal_code" className="wos-label">
+            社内品番 <span className="text-xs text-[var(--color-ink-light)]">（空欄で自動）</span>
+          </label>
+          <input
+            id="internal_code"
+            name="internal_code"
+            defaultValue={initial?.internal_code ?? ""}
+            className="wos-input"
+            placeholder={isEdit ? "" : "空欄のままで自動採番（FF-SP-001）"}
+          />
           <p className="mt-1 text-xs text-[var(--color-ink-light)]">
-            カテゴリの記号（大・中）から「FF-SP-001」の形で自動採番します。手入力はできません。
+            部品の「名札」です。空欄ならカテゴリ記号から「FF-SP-001」の形で自動採番。手入力も可（テナント内で重複不可）。
           </p>
         </div>
       </div>
