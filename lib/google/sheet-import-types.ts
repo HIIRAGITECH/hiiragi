@@ -114,14 +114,6 @@ export type Rename = {
   expectedCode: string | null; // 楽観ロック用
 };
 
-// 並び順の反映（部品順・部品内の売り方順・メニュー順）。ユーザーがチェックしたときだけ使う。
-export type ReorderPlan = {
-  parts: { id: string; order: number }[];
-  variants: { id: string; order: number }[];
-  menus: { id: string; order: number }[];
-  changedCount: number;
-};
-
 export type RemovedItem = { title: string };
 export type InputError = { title: string; message: string };
 
@@ -142,7 +134,6 @@ export type ImportPlan = {
   errors: InputError[]; // 要確認（入力エラー）
   unchangedCount: number; // 変更なし（件数のみ）
   removed: RemovedItem[]; // 取り込まない（シートから消えた）
-  reorder: ReorderPlan | null; // 並び順（チェックONのときのみ反映）
   url: string; // スプレッドシートを開くリンク
   multiple: boolean; // 目印付きシートが複数あった
 };
@@ -171,7 +162,6 @@ export type ImportSelection = {
   stocktakes: Stocktake[];
   stockins: StockIn[];
   newMenus: ResolvedNewMenu[];
-  reorder: ReorderPlan | null;
 };
 
 export type CommitImportResult =

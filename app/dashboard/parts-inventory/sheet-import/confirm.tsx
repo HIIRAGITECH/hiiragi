@@ -13,7 +13,7 @@ import type {
 
 // 取り込み確認画面。「手を動かす順」でグループ表示する:
 //   ①要確認 → 新しいカテゴリ → 新規部品 → 仕入れ品番の追加・付け替え → 削除 → 棚卸・入庫 →
-//   社内品番の変更 → 変更あり → 並び順 → 変更なし → 取り込まない。
+//   社内品番の変更 → 変更あり → 変更なし → 取り込まない。（並び順は自動＝取り込みでは扱わない）
 // ①が未解決の間は確定ボタンを押せない。確定するまで DB には一切書き込まない。
 
 type AmbChoice = { action: "new_part" | "attach" | "skip" | ""; partId: string };
@@ -58,7 +58,6 @@ export default function ImportConfirm({ plan }: { plan: ImportPlan }) {
   const [ambChoice, setAmbChoice] = useState<Record<string, AmbChoice>>(() =>
     Object.fromEntries(plan.ambiguous.map((a) => [a.key, { action: "", partId: "" }])),
   );
-  const [reorderOn, setReorderOn] = useState(false);
 
   const blocked = useMemo(() => {
     if (plan.errors.length > 0) return true;
@@ -118,7 +117,6 @@ export default function ImportConfirm({ plan }: { plan: ImportPlan }) {
       stocktakes: plan.stocktakes.filter((s) => stocktakeInclude[s.key]),
       stockins: plan.stockins.filter((s) => stockinInclude[s.key]),
       newMenus,
-      reorder: reorderOn ? plan.reorder : null,
     };
   }
 
@@ -317,19 +315,6 @@ export default function ImportConfirm({ plan }: { plan: ImportPlan }) {
             {plan.newMenus.map((n) => (
               <ToggleRow key={n.key} checked={newMenuInclude[n.key]} onChange={(v) => setNewMenuInclude((s) => ({ ...s, [n.key]: v }))} title={n.title} summary={n.summary} />
             ))}
-          </Section>
-        )}
-
-        {/* 並び順 */}
-        {plan.reorder && plan.reorder.changedCount > 0 && (
-          <Section title="⑩ 並び順" count={plan.reorder.changedCount}>
-            <label className="flex items-start gap-2 rounded border border-[var(--color-line)] p-3">
-              <input type="checkbox" className="mt-1" checked={reorderOn} onChange={(e) => setReorderOn(e.target.checked)} />
-              <span className="flex-1">
-                <span className="font-medium">シートの並び順もアプリに反映する</span>
-                <span className="block wos-gloss">部品・売り方・メニューの並びを、シートの行の順にそろえます（{plan.reorder.changedCount} 件が変わります）。</span>
-              </span>
-            </label>
           </Section>
         )}
 

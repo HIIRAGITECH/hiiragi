@@ -7,6 +7,7 @@ import type {
   PartsInventory,
   PartsInventoryVariant,
 } from "@/lib/types";
+import { sortPartsForDisplay, sortVariantsForDisplay } from "@/lib/parts/sort";
 import PartsInventoryTable from "./parts-inventory-table";
 import PriceSheetExport from "./price-sheet-export";
 
@@ -55,13 +56,9 @@ export default async function PartsInventoryPage(props: {
   for (const v of (variantsData ?? []) as PartsInventoryVariant[]) {
     (variantsByPart[v.part_id] ??= []).push(v);
   }
+  // 売り方の並びは自動（汎用＝車種空が先頭→仕入れ品番の自然順）。シートと同じ基準。
   for (const pid of Object.keys(variantsByPart)) {
-    variantsByPart[pid].sort((a, b) => {
-      const ea = a.vehicle_tags.length === 0 ? 0 : 1;
-      const eb = b.vehicle_tags.length === 0 ? 0 : 1;
-      if (ea !== eb) return ea - eb;
-      return a.display_order - b.display_order;
-    });
+    variantsByPart[pid] = sortVariantsForDisplay(variantsByPart[pid]);
   }
 
   // 部品カテゴリ 段階3: 左のカテゴリツリー＋子孫解決(方式②)用に、テナントの全カテゴリを取得する。
@@ -75,6 +72,9 @@ export default async function PartsInventoryPage(props: {
     .order("created_at", { ascending: true });
 
   const categories = (categoriesData ?? []) as PartCategory[];
+
+  // 部品の並びは自動（カテゴリ順 → 社内品番の自然順 → 管理名）。手動並べ替えは廃止。シートと同じ基準。
+  const sortedRows = sortPartsForDisplay(rows, categories);
 
   // 一覧のサムネイル: 各部品の代表画像（display_order 最小）の署名付きURL。
   // バケットは非公開なので都度署名する。画像が無い部品はキーが無く、表側でプレースホルダー表示になる。
@@ -129,7 +129,7 @@ export default async function PartsInventoryPage(props: {
       </div>
 
       <PartsInventoryTable
-        rows={rows}
+        rows={sortedRows}
         includeDeleted={includeDeleted}
         variantsByPart={variantsByPart}
         categories={categories}

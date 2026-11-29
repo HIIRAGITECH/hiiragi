@@ -702,34 +702,6 @@ export async function movePart(
   return undefined;
 }
 
-// ドラッグ&ドロップ並べ替え: 渡された id 配列の順に display_order を 0..n-1 で振り直す。
-// ↑↓ の movePart と同じ display_order に保存する（リロード後も並びが保持される）。
-// フィルタ解除・非表示を含めない通常表示でのみ呼ばれる前提（クライアント側で制御）。
-export async function reorderParts(
-  orderedIds: string[],
-): Promise<{ error: string } | { success: true }> {
-  if (!Array.isArray(orderedIds) || orderedIds.length === 0) {
-    return { success: true };
-  }
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return { error: "認証エラー: 再度ログインしてください。" };
-
-  for (let i = 0; i < orderedIds.length; i++) {
-    const { error } = await supabase
-      .from("parts_inventory")
-      .update({ display_order: i })
-      .eq("id", orderedIds[i])
-      .eq("user_id", user.id);
-    if (error) return { error: `並べ替えに失敗しました: ${error.message}` };
-  }
-
-  revalidatePath("/dashboard/parts-inventory");
-  return { success: true };
-}
-
 // 入庫登録: stock_quantity を加算し、stock_movements に 'in' として記録。
 // quantity は 0 より大きい正数のみ受け付ける。
 export type StockInPayload = {

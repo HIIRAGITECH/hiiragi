@@ -133,8 +133,10 @@ export function buildColumnFormatRequests(
 
   // 数値の表示形式。
   //   掛率(%) は「自動（General）」書式にする＝整数は「90」、端数は「85.5」。
-  //   固定小数書式（0.# 等）だと整数が「90.」に見えてしまうため。既存の固定書式を消すには
-  //   fields に numberFormat を指定しつつ cell 側に numberFormat を持たせない（＝クリア＝自動）。
+  //   固定小数書式（0.# 等）だと整数が「90.」に見えてしまうため。既存タブにも毎回この書式が当たる
+  //   （sheets.ts は tab 新規作成時だけ見出しの太字/色を付けるが、数値書式は毎回 buildColumnFormatRequests で適用）。
+  //   書式クリアの定石：fields に userEnteredFormat.numberFormat を指定し、cell 側はその項目を持たない（＝既存の
+  //   カスタム書式 0.# を消して自動に戻す）。cell を空オブジェクトにして確実にクリアする。
   if (hasData) {
     cols.forEach((c, i) => {
       const range = { sheetId, startRowIndex: dataStart, endRowIndex: dataEnd, startColumnIndex: i, endColumnIndex: i + 1 };
@@ -142,7 +144,7 @@ export function buildColumnFormatRequests(
         reqs.push({
           repeatCell: {
             range,
-            cell: { userEnteredFormat: {} },
+            cell: {},
             fields: "userEnteredFormat.numberFormat",
           },
         });

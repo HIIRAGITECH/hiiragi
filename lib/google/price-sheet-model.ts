@@ -36,7 +36,6 @@ import type {
   NewItem,
   Reparent,
   Rename,
-  ReorderPlan,
   SetMap,
   SplitOut,
   StockIn,
@@ -1195,9 +1194,8 @@ export function buildPlan(input: BuildPlanInput): ImportPlan {
     }
   }
 
-  // ── 並び順（シートの出現順）を計算（チェックONのときのみ反映・変更件数を表示） ──
-  const reorder = computeReorder(parsedParts, parsedMenus, appPartById, appVariantById, appMenuById, deletedPartIds, deletedVariantIds, deletedMenuIds);
-
+  // 並び順はアプリ一覧と同じ「自動」（カテゴリ順→社内品番→管理名／売り方は汎用先頭→仕入れ品番）。
+  // シートの行の並びは取り込みでは無視する（＝並び順の反映オプションは廃止）。
   const newCategories = [...newCategoriesMap.values()];
 
   return {
@@ -1217,73 +1215,9 @@ export function buildPlan(input: BuildPlanInput): ImportPlan {
     errors,
     unchangedCount,
     removed,
-    reorder: reorder.changedCount > 0 ? reorder : null,
     url: input.url,
     multiple: input.multiple,
   };
-}
-
-// シートの出現順から並び順プランを作る（部品順・部品内の売り方順・メニュー順）。
-// 対象はシートに現れた既存エンティティのみ。削除予定は除外。
-function computeReorder(
-  parsedParts: { pr: ParsedPartRow; rowIndex: number }[],
-  parsedMenus: ParsedMenuRow[],
-  appPartById: Map<string, PartsInventory>,
-  appVariantById: Map<string, PartsInventoryVariant>,
-  appMenuById: Map<string, WorkMenuItem>,
-  deletedPartIds: Set<string>,
-  deletedVariantIds: Set<string>,
-  deletedMenuIds: Set<string>,
-): ReorderPlan {
-  let changedCount = 0;
-  const countMismatch = (seq: string[], orderOf: (id: string) => number) => {
-    const byCur = [...seq].sort((a, b) => orderOf(a) - orderOf(b));
-    seq.forEach((id, i) => {
-      if (byCur[i] !== id) changedCount += 1;
-    });
-  };
-
-  // 部品順（各部品の初出行順）。
-  const partSeq: string[] = [];
-  const seenP = new Set<string>();
-  for (const { pr } of parsedParts) {
-    if (pr.partId && appPartById.has(pr.partId) && !deletedPartIds.has(pr.partId) && !seenP.has(pr.partId)) {
-      seenP.add(pr.partId);
-      partSeq.push(pr.partId);
-    }
-  }
-  const parts = partSeq.map((id, order) => ({ id, order }));
-  countMismatch(partSeq, (id) => appPartById.get(id)!.display_order);
-
-  // 部品内の売り方順。
-  const perPart = new Map<string, string[]>();
-  for (const { pr } of parsedParts) {
-    if (pr.variantId && appVariantById.has(pr.variantId) && !deletedVariantIds.has(pr.variantId)) {
-      const pid = appVariantById.get(pr.variantId)!.part_id;
-      if (deletedPartIds.has(pid)) continue;
-      const arr = perPart.get(pid) ?? perPart.set(pid, []).get(pid)!;
-      if (!arr.includes(pr.variantId)) arr.push(pr.variantId);
-    }
-  }
-  const variants: { id: string; order: number }[] = [];
-  for (const vids of perPart.values()) {
-    vids.forEach((id, order) => variants.push({ id, order }));
-    countMismatch(vids, (id) => appVariantById.get(id)!.display_order);
-  }
-
-  // メニュー順。
-  const menuSeq: string[] = [];
-  const seenM = new Set<string>();
-  for (const mr of parsedMenus) {
-    if (mr.menuId && appMenuById.has(mr.menuId) && !deletedMenuIds.has(mr.menuId) && !seenM.has(mr.menuId)) {
-      seenM.add(mr.menuId);
-      menuSeq.push(mr.menuId);
-    }
-  }
-  const menus = menuSeq.map((id, order) => ({ id, order }));
-  countMismatch(menuSeq, (id) => appMenuById.get(id)!.display_order);
-
-  return { parts, variants, menus, changedCount };
 }
 
 function summarizePart(c: Canon): string {

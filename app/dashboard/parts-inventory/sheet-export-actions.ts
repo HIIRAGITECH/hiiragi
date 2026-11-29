@@ -37,6 +37,7 @@ import {
   DEL_MENU,
 } from "@/lib/google/price-sheet-model";
 import { markupRateToPercent } from "@/lib/parts/pricing";
+import { sortPartsForDisplay, sortVariantsForDisplay } from "@/lib/parts/sort";
 import {
   workMenuCostPrice,
   workMenuProfit,
@@ -171,31 +172,24 @@ async function loadData(supabase: Awaited<ReturnType<typeof createClient>>, user
   };
 }
 
-// 部品行（カテゴリ→部品display_order→売り方display_order 順、売り方0件も1行）。
+// 部品行（自動の並び＝カテゴリ順→社内品番の自然順→管理名／売り方は汎用先頭→仕入れ品番。
+// アプリ部品一覧と同じ基準＝lib/parts/sort）。売り方0件の部品も1行出す。
 function buildPartRows(
   parts: PartsInventory[],
   variants: PartsInventoryVariant[],
   cats: PartCategory[],
 ): CellValue[][] {
   const catIndex = buildCatIndex(cats);
-  const catMap = buildCatMap(cats);
   const variantsByPart = new Map<string, PartsInventoryVariant[]>();
   for (const v of variants) {
     const arr = variantsByPart.get(v.part_id) ?? [];
     arr.push(v);
     variantsByPart.set(v.part_id, arr);
   }
-  for (const arr of variantsByPart.values()) {
-    arr.sort((a, b) => a.display_order - b.display_order || a.created_at.localeCompare(b.created_at));
-  }
-  const sorted = [...parts].sort((a, b) => {
-    const c = compareNumArray(catSortKey(a.category_id, catMap), catSortKey(b.category_id, catMap));
-    if (c !== 0) return c;
-    return a.display_order - b.display_order || a.created_at.localeCompare(b.created_at);
-  });
+  const sorted = sortPartsForDisplay(parts, cats);
   const rows: CellValue[][] = [];
   for (const p of sorted) {
-    const vs = variantsByPart.get(p.id) ?? [];
+    const vs = sortVariantsForDisplay(variantsByPart.get(p.id) ?? []);
     const list = vs.length > 0 ? vs : [null];
     for (const v of list) {
       rows.push(partRowCells(p, v, catIndex, jstDateTime));

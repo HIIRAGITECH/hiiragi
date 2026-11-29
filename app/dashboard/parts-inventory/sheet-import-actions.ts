@@ -183,9 +183,7 @@ export async function commitSheetImport(
     stocktakes: (selection.stocktakes ?? []).map((s) => ({ part_id: s.partId, to_qty: s.toQty, expected_qty: s.expectedQty })),
     stockins: (selection.stockins ?? []).map((s) => ({ part_id: s.partId, add_qty: s.addQty, unit_cost: s.unitCost, expected_qty: s.expectedQty })),
     new_menus: selection.newMenus ?? [],
-    reorder: selection.reorder
-      ? { parts: selection.reorder.parts, variants: selection.reorder.variants, menus: selection.reorder.menus }
-      : null,
+    // 並び順は自動のため取り込みでは送らない（シートの行順は無視）。
   };
 
   const total =
@@ -199,8 +197,7 @@ export async function commitSheetImport(
     payload.deletions.length +
     payload.stocktakes.length +
     payload.stockins.length +
-    payload.new_menus.length +
-    (payload.reorder ? 1 : 0);
+    payload.new_menus.length;
   if (total === 0) {
     return { ok: false, code: "error", message: "取り込む項目がありません。" };
   }

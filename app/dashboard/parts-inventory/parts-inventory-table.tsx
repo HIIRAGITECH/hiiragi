@@ -1,31 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import {
-  useEffect,
-  useMemo,
-  useState,
-  useTransition,
-  type CSSProperties,
-} from "react";
+import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import {
-  DndContext,
-  closestCenter,
-  KeyboardSensor,
-  PointerSensor,
-  useSensor,
-  useSensors,
-  type DragEndEvent,
-} from "@dnd-kit/core";
-import {
-  SortableContext,
-  arrayMove,
-  sortableKeyboardCoordinates,
-  useSortable,
-  verticalListSortingStrategy,
-} from "@dnd-kit/sortable";
-import { CSS } from "@dnd-kit/utilities";
 import { formatYen } from "@/lib/format";
 import type {
   PartCategory,
@@ -37,7 +14,6 @@ import {
   adjustStock,
   duplicatePart,
   registerStockIn,
-  reorderParts,
   restorePart,
   softDeletePart,
 } from "./actions";
@@ -94,7 +70,6 @@ export default function PartsInventoryTable({
   const [onlyReorder, setOnlyReorder] = useState(false);
   // 「追跡する部品のみ」フィルタ（track_stock=true の EC 販売用部品などに絞る）。
   const [onlyTracked, setOnlyTracked] = useState(false);
-  const [pending, startTransition] = useTransition();
   const [busy, setBusy] = useState(false);
   const [dialog, setDialog] = useState<StockDialog | null>(null);
 
@@ -102,18 +77,7 @@ export default function PartsInventoryTable({
   const variantNumbersOf = (r: PartsInventory) =>
     (variantsByPart[r.id] ?? []).map((v) => v.part_number ?? "").join(" ");
 
-  // ドラッグ&ドロップ並べ替え用のローカル順序。サーバー再取得（rows 変化）で同期する。
-  const [items, setItems] = useState<PartsInventory[]>(rows);
-  useEffect(() => {
-    setItems(rows);
-  }, [rows]);
-
-  const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
-    useSensor(KeyboardSensor, {
-      coordinateGetter: sortableKeyboardCoordinates,
-    }),
-  );
+  // 並び順は自動（サーバーが「カテゴリ順→社内品番→管理名」で並べて渡す）。手動並べ替えは廃止。
 
   const reorderCount = useMemo(
     () => rows.filter((r) => r.deleted_at === null && needsReorder(r)).length,
@@ -187,30 +151,13 @@ export default function PartsInventoryTable({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows, query, onlyReorder, onlyTracked, variantsByPart, selectedCategory, descendantSet]);
 
-  // カテゴリ選択も「フィルタ中」に含める → 既存の「フィルタ中はDnD無効」「件数テキスト」判定が自動一致。
+  // 検索・フィルタ中かどうか（件数テキストの出し分けに使う）。並びは常に自動。
   const isFiltering =
     onlyReorder ||
     onlyTracked ||
     query.trim().length > 0 ||
     selectedCategory !== null;
-  // 並べ替えはフィルタ解除かつ非表示を含めない通常表示のときのみ（保存中も一時無効）。
-  const dndEnabled = !isFiltering && !includeDeleted;
-  const canDrag = dndEnabled && !pending;
-  const displayRows = dndEnabled ? items : filtered;
-
-  function handleDragEnd(e: DragEndEvent) {
-    const { active, over } = e;
-    if (!over || active.id === over.id) return;
-    const oldI = items.findIndex((x) => x.id === active.id);
-    const newI = items.findIndex((x) => x.id === over.id);
-    if (oldI < 0 || newI < 0) return;
-    const next = arrayMove(items, oldI, newI);
-    setItems(next);
-    startTransition(async () => {
-      await reorderParts(next.map((r) => r.id));
-      router.refresh();
-    });
-  }
+  const displayRows = filtered;
 
   async function handleDelete(row: PartsInventory) {
     if (
@@ -315,7 +262,6 @@ export default function PartsInventoryTable({
             <table className="w-full border-collapse bg-[var(--color-paper)] border border-[var(--color-line)]">
               <thead>
                 <tr className="border-b-2 border-[var(--color-line-strong)] bg-[var(--color-cream)]">
-                  <th className="wos-th w-10 text-center">並び</th>
                   <th className="wos-th w-16 text-center">画像</th>
                   <th className="wos-th">部品名</th>
                   <th className="wos-th right">原価</th>
@@ -324,31 +270,19 @@ export default function PartsInventoryTable({
                   <th className="wos-th right w-60">操作</th>
                 </tr>
               </thead>
-              <DndContext
-                sensors={sensors}
-                collisionDetection={closestCenter}
-                onDragEnd={handleDragEnd}
-              >
-                <SortableContext
-                  items={displayRows.map((r) => r.id)}
-                  strategy={verticalListSortingStrategy}
-                >
-                  {displayRows.map((r) => (
-                    <SortablePartBody
-                      key={r.id}
-                      r={r}
-                      variants={variantsByPart[r.id] ?? []}
-                      thumbnailUrl={thumbnailByPart[r.id] ?? null}
-                      disabled={!canDrag}
-                      busy={busy}
-                      onStockIn={(row) => setDialog({ kind: "in", row })}
-                      onAdjust={(row) => setDialog({ kind: "adjust", row })}
-                      onDelete={handleDelete}
-                      onRestore={handleRestore}
-                    />
-                  ))}
-                </SortableContext>
-              </DndContext>
+              {displayRows.map((r) => (
+                <PartBody
+                  key={r.id}
+                  r={r}
+                  variants={variantsByPart[r.id] ?? []}
+                  thumbnailUrl={thumbnailByPart[r.id] ?? null}
+                  busy={busy}
+                  onStockIn={(row) => setDialog({ kind: "in", row })}
+                  onAdjust={(row) => setDialog({ kind: "adjust", row })}
+                  onDelete={handleDelete}
+                  onRestore={handleRestore}
+                />
+              ))}
             </table>
           )}
         </div>
@@ -380,12 +314,11 @@ export default function PartsInventoryTable({
   );
 }
 
-// 1部品 = 1 <tbody>（本体行＋ぶら下がり価格行）。<tbody> 単位でソート可能にする。
-function SortablePartBody({
+// 1部品 = 1 <tbody>（本体行＋ぶら下がり価格行）。並び順は自動（サーバーが決定）。
+function PartBody({
   r,
   variants,
   thumbnailUrl,
-  disabled,
   busy,
   onStockIn,
   onAdjust,
@@ -395,54 +328,22 @@ function SortablePartBody({
   r: PartsInventory;
   variants: PartsInventoryVariant[];
   thumbnailUrl: string | null;
-  disabled: boolean;
   busy: boolean;
   onStockIn: (row: PartsInventory) => void;
   onAdjust: (row: PartsInventory) => void;
   onDelete: (row: PartsInventory) => void;
   onRestore: (id: string) => void;
 }) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } =
-    useSortable({ id: r.id, disabled });
-  const style: CSSProperties = {
-    transform: CSS.Transform.toString(transform),
-    transition,
-    opacity: isDragging ? 0.5 : undefined,
-    position: isDragging ? "relative" : undefined,
-    zIndex: isDragging ? 10 : undefined,
-  };
   const deleted = r.deleted_at !== null;
   const status = stockStatus(r);
 
   return (
     <tbody
-      ref={setNodeRef}
-      style={style}
       className={`border-b border-[var(--color-line)] ${
         deleted ? "opacity-50" : ""
-      } ${isDragging ? "bg-[var(--color-cream)]" : "hover:bg-[var(--color-cream)]"}`}
+      } hover:bg-[var(--color-cream)]`}
     >
       <tr>
-        <td className="wos-td text-center align-top">
-          {disabled ? (
-            <span
-              className="select-none text-[var(--color-ink-light)] opacity-30"
-              title="並べ替えはフィルタ解除・通常表示のときのみ"
-            >
-              ⠿
-            </span>
-          ) : (
-            <button
-              type="button"
-              className="cursor-grab select-none text-[var(--color-ink-light)] hover:text-[var(--color-ink)] active:cursor-grabbing"
-              aria-label="ドラッグして並べ替え"
-              {...attributes}
-              {...listeners}
-            >
-              ⠿
-            </button>
-          )}
-        </td>
         <td className="wos-td align-top">
           <Thumbnail url={thumbnailUrl} name={r.name} />
         </td>
@@ -555,11 +456,12 @@ function SortablePartBody({
           )}
         </td>
       </tr>
-      {/* ぶら下がり価格（表示のみ・編集は編集画面で）。列数は 並び/画像/部品名/原価/在庫/状態/操作 = 7。 */}
+      {/* ぶら下がり価格（表示のみ・編集は編集画面で）。列数は 画像/部品名/原価/在庫/状態/操作 = 6。
+          先頭の画像列ぶんを空けて、部品名の下に価格をぶら下げる。 */}
       <tr>
         <td className="border-b border-[var(--color-line)]" />
         <td
-          colSpan={6}
+          colSpan={5}
           className="border-b border-[var(--color-line)] px-3 pb-2 pt-0"
         >
           <PriceHangers variants={variants} />
