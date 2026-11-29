@@ -530,21 +530,26 @@ BEGIN
 END $test$;
 
 -- ============================================================
--- (E) 結果表（ROLLBACK 前に出す＝temp は tx 終了で消えるため）
+-- (E) 結果表示：Supabase SQL Editor は「最後の文の結果」しか出さないので、
+--     _r を1つの文字列にまとめて RAISE EXCEPTION で出す。
+--     → トランザクションごと必ず取り消され（ROLLBACK 相当・COMMIT は書かない）、
+--       画面にはこの集計文字列がエラーとして表示される（テストデータは一切残らない）。
+--     ※ 途中の DO $test$ 内でエラーが出た場合は、この集計には来ず、そのエラー文が
+--       そのまま画面に表示され、やはりトランザクションごと全部取り消される。
+-- この DO ブロックがファイルの最後の文（後ろに文は書かない・COMMIT も書かない）。
 -- ============================================================
-SELECT ord, item, CASE WHEN pass THEN 'PASS' ELSE 'FAIL' END AS result, detail
-FROM _r ORDER BY ord;
-
-RESET ROLE;
-
-ROLLBACK;
-
--- ============================================================
--- (F) ROLLBACK 後の確認：ZZテスト のデータが残っていないこと（すべて 0 なら OK）
--- ============================================================
-SELECT
-  (SELECT count(*) FROM public.part_categories   WHERE name LIKE 'ZZテスト%') AS cats_left,
-  (SELECT count(*) FROM public.parts_inventory    WHERE name LIKE 'ZZテスト%') AS parts_left,
-  (SELECT count(*) FROM public.parts_inventory_variants WHERE part_number LIKE 'ZZ-%') AS variants_left,
-  (SELECT count(*) FROM public.work_menu_items    WHERE work_name LIKE 'ZZテスト%') AS menus_left,
-  (SELECT count(*) FROM public.parts_code_counters WHERE prefix='ZZ-TT') AS zz_counter_left;
+DO $summary$
+DECLARE
+  v_pass int;
+  v_fail int;
+  v_lines text;
+BEGIN
+  SELECT count(*) FILTER (WHERE pass), count(*) FILTER (WHERE NOT pass)
+    INTO v_pass, v_fail FROM _r;
+  SELECT string_agg(
+           format('[%s] %s — %s', CASE WHEN pass THEN 'PASS' ELSE 'FAIL' END, item, detail),
+           E'\n' ORDER BY ord)
+    INTO v_lines FROM _r;
+  RAISE EXCEPTION E'PASS % 件 / FAIL % 件（このエラーは結果表示用です。すべて取り消されています）\n%',
+    v_pass, v_fail, v_lines;
+END $summary$;
