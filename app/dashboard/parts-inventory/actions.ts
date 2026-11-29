@@ -114,6 +114,19 @@ async function applyInternalCode(
 ): Promise<{ error: string } | null> {
   const code = (rawCode ?? "").trim();
   if (code === "") return null;
+  // 重複チェックは削除済み(ソフトデリート)部品も含めて行う（DBの一意制約は削除済みも含むため）。自分自身は除く。
+  const { data: dup } = await supabase
+    .from("parts_inventory")
+    .select("id, name, deleted_at")
+    .eq("user_id", userId)
+    .eq("internal_code", code)
+    .neq("id", partId)
+    .limit(1)
+    .maybeSingle();
+  if (dup) {
+    const where = dup.deleted_at ? `削除済みの部品「${dup.name}」` : `部品「${dup.name}」`;
+    return { error: `社内品番「${code}」は${where}で使われています（テナント内で重複できません）。` };
+  }
   const { error } = await supabase
     .from("parts_inventory")
     .update({ internal_code: code })
