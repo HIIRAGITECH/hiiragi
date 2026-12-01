@@ -88,19 +88,14 @@ export async function loadImportPlan(): Promise<LoadPlanResult> {
       };
     }
 
-    const [partsRes, variantsRes, catsRes, menusRes, wcatsRes, delCodesRes] = await Promise.all([
+    // 社内品番の重複チェックは「削除されていない部品」の中だけ（2026-12-01）。
+    //   削除済み部品の番号は空き番号なので、取り込みの判定材料にも使わない。
+    const [partsRes, variantsRes, catsRes, menusRes, wcatsRes] = await Promise.all([
       supabase.from("parts_inventory").select("*").eq("user_id", user.id).is("deleted_at", null),
       supabase.from("parts_inventory_variants").select("*").eq("user_id", user.id).is("deleted_at", null),
       supabase.from("part_categories").select("*").eq("user_id", user.id),
       supabase.from("work_menu_items").select("*").eq("user_id", user.id).is("deleted_at", null),
       supabase.from("work_item_categories").select("*").eq("user_id", user.id).is("deleted_at", null),
-      // 削除済み部品の社内品番（重複チェック用。DBの一意制約は削除済みも含むため）。
-      supabase
-        .from("parts_inventory")
-        .select("name, internal_code")
-        .eq("user_id", user.id)
-        .not("deleted_at", "is", null)
-        .not("internal_code", "is", null),
     ]);
 
     const plan = buildPlan({
@@ -114,9 +109,6 @@ export async function loadImportPlan(): Promise<LoadPlanResult> {
       menus: (menusRes.data ?? []) as WorkMenuItem[],
       catIndex: buildCatIndex((catsRes.data ?? []) as PartCategory[]),
       workCats: (wcatsRes.data ?? []) as WorkItemCategory[],
-      deletedCodes: ((delCodesRes.data ?? []) as { name: string; internal_code: string | null }[])
-        .filter((r) => r.internal_code)
-        .map((r) => ({ code: r.internal_code as string, name: r.name })),
       url,
       multiple,
     });

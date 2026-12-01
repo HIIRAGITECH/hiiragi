@@ -132,7 +132,7 @@ export default function PartForm({
             placeholder={isEdit ? "" : "空欄のままで自動採番（FF-SP-001）"}
           />
           <p className="mt-1 text-xs text-[var(--color-ink-light)]">
-            部品の「名札」です。空欄ならカテゴリ記号から「FF-SP-001」の形で自動採番。手入力も可（テナント内で重複不可）。
+            部品の「名札」です。空欄ならカテゴリ記号から「FF-SP-001」の形で自動採番。手入力も可（今ある部品と重複はできませんが、削除した部品の番号は使えます）。
           </p>
         </div>
       </div>

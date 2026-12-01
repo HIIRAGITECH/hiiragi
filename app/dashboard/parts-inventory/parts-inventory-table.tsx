@@ -210,8 +210,13 @@ export default function PartsInventoryTable({
     setBusy(true);
     const r = await restorePart(id);
     setBusy(false);
-    if ("error" in r) alert(r.error);
-    else router.refresh();
+    if ("error" in r) {
+      alert(r.error);
+      return;
+    }
+    // 社内品番が使用中で空にした場合は知らせる（復元自体は成功している）。
+    if (r.notice) alert(r.notice);
+    router.refresh();
   }
 
   return (

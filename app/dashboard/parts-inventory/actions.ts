@@ -114,18 +114,21 @@ async function applyInternalCode(
 ): Promise<{ error: string } | null> {
   const code = (rawCode ?? "").trim();
   if (code === "") return null;
-  // 重複チェックは削除済み(ソフトデリート)部品も含めて行う（DBの一意制約は削除済みも含むため）。自分自身は除く。
+  // 重複チェックは「削除されていない部品」の中だけで行う（2026-12-01）。
+  //   削除済み部品が持っている番号は空き番号＝手入力で再利用できる（DBの一意インデックスも
+  //   parts_inventory_user_internal_code_active_uniq で deleted_at IS NULL の行だけを見ている）。
+  //   自分自身は除く。
   const { data: dup } = await supabase
     .from("parts_inventory")
-    .select("id, name, deleted_at")
+    .select("id, name")
     .eq("user_id", userId)
     .eq("internal_code", code)
+    .is("deleted_at", null)
     .neq("id", partId)
     .limit(1)
     .maybeSingle();
   if (dup) {
-    const where = dup.deleted_at ? `削除済みの部品「${dup.name}」` : `部品「${dup.name}」`;
-    return { error: `社内品番「${code}」は${where}で使われています（テナント内で重複できません）。` };
+    return { error: `社内品番「${code}」は部品「${dup.name}」で使われています（テナント内で重複できません）。` };
   }
   const { error } = await supabase
     .from("parts_inventory")
@@ -558,9 +561,12 @@ export async function softDeletePart(
   return { success: true };
 }
 
+// 復元（2026-12-01 以降）: 削除済み部品の社内品番は「空き番号」なので、復元する間に別の部品が
+//   その番号を使っていることがある。そのときは**復元する側の社内品番を空にして**復元し、
+//   notice で画面に知らせる（番号は編集画面で付け直せる）。削除済み行の番号は普段は消さない。
 export async function restorePart(
   id: string,
-): Promise<{ error: string } | { success: true }> {
+): Promise<{ error: string } | { success: true; notice?: string }> {
   if (!id) return { error: "ID が不正です。" };
   const supabase = await createClient();
   const {
@@ -568,15 +574,54 @@ export async function restorePart(
   } = await supabase.auth.getUser();
   if (!user) return { error: "認証エラー: 再度ログインしてください。" };
 
+  const { data: target } = await supabase
+    .from("parts_inventory")
+    .select("internal_code")
+    .eq("id", id)
+    .eq("user_id", user.id)
+    .maybeSingle();
+  if (!target) return { error: "対象の部品が見つかりません。" };
+
+  const code = (target.internal_code ?? "").trim();
+  let notice: string | undefined;
+
+  // 番号が有効な部品に使われていれば、復元する側の番号を手放す。
+  if (code !== "") {
+    const { data: holder } = await supabase
+      .from("parts_inventory")
+      .select("name")
+      .eq("user_id", user.id)
+      .eq("internal_code", code)
+      .is("deleted_at", null)
+      .neq("id", id)
+      .limit(1)
+      .maybeSingle();
+    if (holder) {
+      notice = `社内品番「${code}」は部品「${holder.name}」が使っているため、復元した部品の社内品番は空にしました。必要なら編集画面で付け直してください。`;
+    }
+  }
+
   const { error } = await supabase
     .from("parts_inventory")
-    .update({ deleted_at: null })
+    .update(notice ? { deleted_at: null, internal_code: null } : { deleted_at: null })
     .eq("id", id)
     .eq("user_id", user.id);
-  if (error) return { error: `復元に失敗しました: ${error.message}` };
+
+  // 判定と復元の間に他の操作が同じ番号を取った場合（まれ）も、番号を空にして復元し直す。
+  if (error?.code === "23505") {
+    const { error: retryErr } = await supabase
+      .from("parts_inventory")
+      .update({ deleted_at: null, internal_code: null })
+      .eq("id", id)
+      .eq("user_id", user.id);
+    if (retryErr) return { error: `復元に失敗しました: ${retryErr.message}` };
+    notice = `社内品番「${code}」は別の部品が使っているため、復元した部品の社内品番は空にしました。必要なら編集画面で付け直してください。`;
+  } else if (error) {
+    return { error: `復元に失敗しました: ${error.message}` };
+  }
 
   revalidatePath("/dashboard/parts-inventory");
-  return { success: true };
+  return notice ? { success: true, notice } : { success: true };
 }
 
 // 複製: 在庫数は引き継がず 0 から開始（同名 → 「（コピー）」サフィックス）。

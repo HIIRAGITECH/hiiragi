@@ -666,9 +666,6 @@ export type BuildPlanInput = {
   menus: WorkMenuItem[]; // app（有効）
   catIndex: CatIndex;
   workCats: WorkItemCategory[];
-  // 削除済み(ソフトデリート)部品の社内品番と名前。手書き社内品番の重複チェックに使う
-  // （DBの一意制約は削除済みも含むため、確認画面でも削除済みとの重複を入力エラーにする）。
-  deletedCodes?: { code: string; name: string }[];
   url: string;
   multiple: boolean;
 };
@@ -1076,14 +1073,10 @@ export function buildPlan(input: BuildPlanInput): ImportPlan {
   }
 
   // 新社内品番の重複チェック＝入力エラー（DBまで行かせない）。
-  //   (1) シート内で別々の部品に同じ番号を付けようとした。
-  //   (2) 削除済み(ソフトデリート)部品の社内品番と重複（DBの一意制約は削除済みも含むため）。
+  //   シート内で別々の部品に同じ番号を付けようとした場合だけ。
+  //   削除済み(ソフトデリート)部品の番号は空き番号なのでチェックしない（2026-12-01）。
+  //   有効部品が既に使っている番号は「付け替え」として扱われる（appPartByCode は有効部品のみ）。
   {
-    const deletedByCode = new Map<string, string>();
-    for (const d of input.deletedCodes ?? []) {
-      const k = normCode(d.code);
-      if (k) deletedByCode.set(k, d.name);
-    }
     const codeOwners = new Map<string, string[]>();
     const add = (code: string, who: string) => {
       const k = normCode(code);
@@ -1096,8 +1089,6 @@ export function buildPlan(input: BuildPlanInput): ImportPlan {
     for (const [code, who] of codeOwners) {
       if (who.length > 1) {
         errors.push({ title: `社内品番 ${code}`, message: `同じ社内品番を複数の部品に付けようとしています（${who.join(" / ")}）。社内品番はテナント内で重複できません。` });
-      } else if (deletedByCode.has(code)) {
-        errors.push({ title: `社内品番 ${code}`, message: `この社内品番は削除済みの部品「${deletedByCode.get(code)}」で使われています。別の番号にしてください（削除済みも含めて重複できません）。` });
       }
     }
   }
