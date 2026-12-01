@@ -44,6 +44,9 @@ export type NewItem = {
   categoryPath?: string[]; // カテゴリが「新しいカテゴリ」のとき、作成後に解決するためのパス（名前）
   menu?: SetMap; // 新規メニュー（new_menu）
   warning?: string; // 注意表示（例: 車種指定のみの新規部品＝汎用の売り方が無い）
+  // 社内品番の入れ替え・循環・空いた番号の利用でつながった項目の組（確認画面でまとめて ON/OFF）。
+  //   片方だけ反映すると反映後に番号が重複するため。つながりの無い項目は undefined。
+  codeGroup?: string;
 };
 
 // 新しいカテゴリ（アプリに無い 大/中/小 の組み合わせ → 作ってから部品に付ける）。3階層まで。
@@ -60,6 +63,9 @@ export type Deletion = {
   targetId: string;
   title: string;
   warning?: string;
+  // 社内品番の入れ替え・循環・空いた番号の利用でつながった項目の組（確認画面でまとめて ON/OFF）。
+  //   片方だけ反映すると反映後に番号が重複するため。つながりの無い項目は undefined。
+  codeGroup?: string;
 };
 
 // 棚卸（在庫数をその数にする＝アプリの adjustStock と同じ。差分を adjust で記録）。
@@ -102,9 +108,14 @@ export type SplitOut = {
   part: SetMap; // 新部品の本体フィールド（元部品から複製）
   moves: { variantId: string; variant: SetMap; expectedPartId: string }[]; // 移す売り方
   title: string;
+  // 社内品番の入れ替え・循環・空いた番号の利用でつながった項目の組（確認画面でまとめて ON/OFF）。
+  //   片方だけ反映すると反映後に番号が重複するため。つながりの無い項目は undefined。
+  codeGroup?: string;
 };
 
 // 社内品番（名札）の変更＝部品の internal_code 変更（全行が同じ新番号に変わった）。
+// 書いた番号の今の持ち主がその番号を手放す（持ち主も名札変更 or 部品削除）ときも、付け替えではなくこれ。
+// DB（commit_sheet_import）は番号を全部はずしてから付け直す2段階なので、入れ替え・循環も1回で反映できる。
 export type Rename = {
   key: string;
   partId: string;
@@ -112,6 +123,9 @@ export type Rename = {
   fromCode: string | null;
   toCode: string;
   expectedCode: string | null; // 楽観ロック用
+  // 社内品番の入れ替え・循環・空いた番号の利用でつながった項目の組（確認画面でまとめて ON/OFF）。
+  //   片方だけ反映すると反映後に番号が重複するため。つながりの無い項目は undefined。
+  codeGroup?: string;
 };
 
 export type RemovedItem = { title: string };

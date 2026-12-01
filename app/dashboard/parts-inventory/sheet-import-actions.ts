@@ -204,6 +204,14 @@ export async function commitSheetImport(
         message: "確認中にアプリ側でデータが変更されました。お手数ですが、もう一度読み込んでください。",
       };
     }
+    // 反映後の社内品番の重複は RPC が 'DUPCODE:' で知らせる（取り込み全体が取り消し済み）。
+    if (error.message.includes("DUPCODE")) {
+      return {
+        ok: false,
+        code: "error",
+        message: "反映すると社内品番が重複するため、取り込みませんでした。入れ替え・循環は関係する行をすべて一緒に反映してください。",
+      };
+    }
     return { ok: false, code: "error", message: `取り込みに失敗しました: ${error.message}` };
   }
 

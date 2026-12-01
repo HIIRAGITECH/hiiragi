@@ -829,6 +829,51 @@ export function buildPlan(input: BuildPlanInput): ImportPlan {
     appVariantById.get(pr.variantId)!.part_id === partId &&
     (variantIdCount.get(pr.variantId) ?? 0) <= 1;
 
+  // ===== 番号を「手放す」部品の判定（2026-12-01 社内品番の入れ替え） =====
+  //   書いた番号の今の持ち主が、反映後にその番号を手放しているなら「付け替え」ではなく「社内品番の変更」。
+  //   手放す＝(a) 部品ごと削除される、または (b) 持ち主の全部の行が「同じ1つの別番号」に変わる（＝持ち主も名札変更）。
+  //   全部の行が別々の番号に変わる場合は、DB 上は切り出しになり持ち主は番号を持ったまま残るので「手放さない」。
+  //   (b) は「行き先の番号の持ち主も手放す」ことが条件なので、入れ替え・循環に備えて
+  //   候補を全部「手放す」と仮定し、条件を満たさない候補を外していく（最大の不動点）。
+  const releasedParts = new Set<string>();
+  {
+    const renameTarget = new Map<string, string>(); // 候補の部品 → 行き先の番号（正規化）
+    for (const [partId, rows] of rowsByExistingPart) {
+      if (rows.some(({ pr }) => pr.deleteAction === "part")) {
+        releasedParts.add(partId);
+        continue;
+      }
+      const appCode = normCode(appPartById.get(partId)!.internal_code ?? "");
+      let stay = 0;
+      const codes = new Set<string>();
+      for (const { pr } of rows) {
+        if (!pr.hasVariant || pr.deleteAction === "variant" || !ownsVariant(pr, partId)) continue;
+        const code = normCode(pr.internalCode ?? "");
+        if (!pr.internalCode || code === appCode) stay += 1;
+        else codes.add(code);
+      }
+      if (stay === 0 && codes.size === 1) renameTarget.set(partId, [...codes][0]);
+    }
+    for (const pid of renameTarget.keys()) releasedParts.add(pid);
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const [pid, code] of renameTarget) {
+        if (!releasedParts.has(pid)) continue;
+        const owner = appPartByCode.get(code);
+        if (owner && owner.id !== pid && !releasedParts.has(owner.id)) {
+          releasedParts.delete(pid);
+          changed = true;
+        }
+      }
+    }
+  }
+  // その番号の持ち主が反映後も持ち続ける（＝付け替え・売り方追加の行き先になる）なら、その部品を返す。
+  const keptOwnerOf = (code: string): PartsInventory | undefined => {
+    const owner = appPartByCode.get(code);
+    return owner && !releasedParts.has(owner.id) ? owner : undefined;
+  };
+
   // ===== 既存部品 =====
   for (const [partId, rows] of rowsByExistingPart) {
     seenPartIds.add(partId);
@@ -954,7 +999,7 @@ export function buildPlan(input: BuildPlanInput): ImportPlan {
         stayRows.push(row);
         continue;
       }
-      const other = appPartByCode.get(code);
+      const other = keptOwnerOf(code);
       if (other && other.id !== partId) {
         reparentRows.push({ row, toPart: other });
         continue;
@@ -969,7 +1014,9 @@ export function buildPlan(input: BuildPlanInput): ImportPlan {
 
     if (isRename) {
       const grp = [...newCodeGroups.values()][0];
-      renames.push({ key: `rename:${partId}`, partId, title: `社内品番の変更: ${appPart.name}`, fromCode: appPart.internal_code ?? null, toCode: grp.rawCode.trim(), expectedCode: appPart.internal_code ?? null });
+      const label = (appPart.display_name ?? "").trim() || appPart.name;
+      const toCode = grp.rawCode.trim();
+      renames.push({ key: `rename:${partId}`, partId, title: `社内品番の変更：${label} ${appPart.internal_code ?? "（なし）"}→${toCode}`, fromCode: appPart.internal_code ?? null, toCode, expectedCode: appPart.internal_code ?? null });
       for (const row of grp.rows) emitVariantUpdate(row.pr, partId, appPart);
     } else {
       for (const grp of newCodeGroups.values()) {
@@ -1001,8 +1048,9 @@ export function buildPlan(input: BuildPlanInput): ImportPlan {
       continue;
     }
     const code = normCode(pr.internalCode ?? "");
-    if (code && appPartByCode.has(code)) {
-      const target = appPartByCode.get(code)!;
+    // 持ち主が番号を手放す（名札変更・削除）なら空き番号扱い＝下の「新規部品」にまとめる。
+    if (code && keptOwnerOf(code)) {
+      const target = keptOwnerOf(code)!;
       newVariants.push({ key: `newvar:code:${target.id}:${newVariants.length}`, kind: "new_variant", title: `仕入れ品番の追加 → ${target.name}`, summary: summarizeVariant(pr.variant), needsChoice: false, defaultAction: "attach", attachPartId: target.id, candidates: [{ partId: target.id, label: target.name }], variant: toSet(pr.variant, variantKeys) });
       continue;
     }
@@ -1075,7 +1123,8 @@ export function buildPlan(input: BuildPlanInput): ImportPlan {
   // 新社内品番の重複チェック＝入力エラー（DBまで行かせない）。
   //   シート内で別々の部品に同じ番号を付けようとした場合だけ。
   //   削除済み(ソフトデリート)部品の番号は空き番号なのでチェックしない（2026-12-01）。
-  //   有効部品が既に使っている番号は「付け替え」として扱われる（appPartByCode は有効部品のみ）。
+  //   有効部品が反映後も持ち続ける番号は「付け替え」として扱われる（keptOwnerOf）。
+  //   持ち主が手放す番号は付けられる対象＝ここで「反映後の最終状態」の重複だけを見る。
   {
     const codeOwners = new Map<string, string[]>();
     const add = (code: string, who: string) => {
@@ -1188,6 +1237,42 @@ export function buildPlan(input: BuildPlanInput): ImportPlan {
   // 並び順はアプリ一覧と同じ「自動」（カテゴリ順→社内品番→管理名／売り方は汎用先頭→仕入れ品番）。
   // シートの行の並びは取り込みでは無視する（＝並び順の反映オプションは廃止）。
   const newCategories = [...newCategoriesMap.values()];
+
+  // ── 社内品番でつながった項目の組（確認画面でまとめて ON/OFF） ──
+  //   「番号を手放す項目（名札変更・部品削除）」と「その番号を付ける項目（名札変更・切り出し・新規部品）」を結ぶ。
+  //   入れ替え・循環は全員が1つの組になる。片方だけ外すと反映後に重複するのを防ぐ。
+  {
+    const parent = new Map<string, string>();
+    const find = (k: string): string => {
+      let r = k;
+      while (parent.has(r) && parent.get(r) !== r) r = parent.get(r)!;
+      parent.set(k, r);
+      return r;
+    };
+    const union = (a: string, b: string) => {
+      const ra = find(a);
+      const rb = find(b);
+      if (ra !== rb) parent.set(ra, rb);
+    };
+    const releaserKeyOf = new Map<string, string>(); // 部品ID → 手放す項目の key
+    for (const rn of renames) releaserKeyOf.set(rn.partId, rn.key);
+    for (const d of deletions) if (d.entity === "part") releaserKeyOf.set(d.targetId, d.key);
+    const linkTaker = (key: string, code: string | null | undefined) => {
+      const owner = appPartByCode.get(normCode(code ?? ""));
+      const rk = owner ? releaserKeyOf.get(owner.id) : undefined;
+      if (rk && rk !== key) union(key, rk);
+    };
+    for (const rn of renames) linkTaker(rn.key, rn.toCode);
+    for (const sp of splits) linkTaker(sp.key, sp.internalCode);
+    for (const np of newParts) linkTaker(np.key, np.internalCode);
+    const size = new Map<string, number>();
+    for (const k of parent.keys()) size.set(find(k), (size.get(find(k)) ?? 0) + 1);
+    const groupOf = (k: string): string | undefined => (parent.has(k) && (size.get(find(k)) ?? 0) > 1 ? `code:${find(k)}` : undefined);
+    for (const rn of renames) rn.codeGroup = groupOf(rn.key);
+    for (const sp of splits) sp.codeGroup = groupOf(sp.key);
+    for (const np of newParts) np.codeGroup = groupOf(np.key);
+    for (const d of deletions) d.codeGroup = groupOf(d.key);
+  }
 
   return {
     reflectUpdates,

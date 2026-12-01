@@ -59,6 +59,42 @@ export default function ImportConfirm({ plan }: { plan: ImportPlan }) {
     Object.fromEntries(plan.ambiguous.map((a) => [a.key, { action: "", partId: "" }])),
   );
 
+  // 社内品番でつながった組（入れ替え・循環・空いた番号の利用）はまとめて ON/OFF する。
+  //   片方だけ反映すると反映後に番号が重複して取り込み全体が失敗するため。
+  const groupKeys = useMemo(() => {
+    const m = new Map<string, string[]>();
+    const add = (g: string | undefined, k: string) => {
+      if (g) (m.get(g) ?? m.set(g, []).get(g)!).push(k);
+    };
+    for (const r of plan.renames) add(r.codeGroup, r.key);
+    for (const sp of plan.splits) add(sp.codeGroup, sp.key);
+    for (const n of plan.newParts) add(n.codeGroup, n.key);
+    for (const d of plan.deletions) add(d.codeGroup, d.key);
+    return m;
+  }, [plan]);
+  function toggle(
+    setter: (fn: (s: Record<string, boolean>) => Record<string, boolean>) => void,
+    key: string,
+    group: string | undefined,
+    v: boolean,
+  ) {
+    if (!group) {
+      setter((s) => ({ ...s, [key]: v }));
+      return;
+    }
+    const keys = groupKeys.get(group) ?? [key];
+    const apply = (s: Record<string, boolean>) => {
+      const next = { ...s };
+      for (const k of keys) if (k in next) next[k] = v;
+      return next;
+    };
+    setRenameInclude(apply);
+    setSplitInclude(apply);
+    setNewPartInclude(apply);
+    setDeletionInclude(apply);
+  }
+  const groupNote = "社内品番の入れ替え・循環でつながっているため、まとめて反映します（片方だけは選べません）。";
+
   const blocked = useMemo(() => {
     if (plan.errors.length > 0) return true;
     if (plan.conflicts.some((c) => !conflictChoice[c.key])) return true;
@@ -242,7 +278,7 @@ export default function ImportConfirm({ plan }: { plan: ImportPlan }) {
         {plan.newParts.length > 0 && (
           <Section title="③ 新規部品" count={plan.newParts.length}>
             {plan.newParts.map((n) => (
-              <ToggleRow key={n.key} checked={newPartInclude[n.key]} onChange={(v) => setNewPartInclude((s) => ({ ...s, [n.key]: v }))} title={n.title} summary={n.summary} warning={n.warning} />
+              <ToggleRow key={n.key} checked={newPartInclude[n.key]} onChange={(v) => toggle(setNewPartInclude, n.key, n.codeGroup, v)} title={n.title} summary={n.summary} warning={n.warning} note={n.codeGroup ? groupNote : undefined} />
             ))}
           </Section>
         )}
@@ -257,7 +293,7 @@ export default function ImportConfirm({ plan }: { plan: ImportPlan }) {
               <ToggleRow key={r.key} checked={reparentInclude[r.key]} onChange={(v) => setReparentInclude((s) => ({ ...s, [r.key]: v }))} title={r.title} summary="仕入れ品番（売り方）を別の部品へ付け替えます。" />
             ))}
             {plan.splits.map((s) => (
-              <ToggleRow key={s.key} checked={splitInclude[s.key]} onChange={(v) => setSplitInclude((st) => ({ ...st, [s.key]: v }))} title={s.title} summary={`売り方 ${s.moves.length} 件を新しい部品に切り出します。`} />
+              <ToggleRow key={s.key} checked={splitInclude[s.key]} onChange={(v) => toggle(setSplitInclude, s.key, s.codeGroup, v)} title={s.title} summary={`売り方 ${s.moves.length} 件を新しい部品に切り出します。`} note={s.codeGroup ? groupNote : undefined} />
             ))}
           </Section>
         )}
@@ -266,7 +302,7 @@ export default function ImportConfirm({ plan }: { plan: ImportPlan }) {
         {plan.deletions.length > 0 && (
           <Section title="⑤ 削除" count={plan.deletions.length} tone="warn">
             {plan.deletions.map((d) => (
-              <ToggleRow key={d.key} checked={deletionInclude[d.key]} onChange={(v) => setDeletionInclude((s) => ({ ...s, [d.key]: v }))} title={d.title} summary="アプリの削除（非表示化）と同じです。あとから復元できます。" warning={d.warning} />
+              <ToggleRow key={d.key} checked={deletionInclude[d.key]} onChange={(v) => toggle(setDeletionInclude, d.key, d.codeGroup, v)} title={d.title} summary="アプリの削除（非表示化）と同じです。あとから復元できます。" warning={d.warning} note={d.codeGroup ? groupNote : undefined} />
             ))}
           </Section>
         )}
@@ -287,7 +323,7 @@ export default function ImportConfirm({ plan }: { plan: ImportPlan }) {
         {plan.renames.length > 0 && (
           <Section title="⑦ 社内品番の変更" count={plan.renames.length}>
             {plan.renames.map((r) => (
-              <ToggleRow key={r.key} checked={renameInclude[r.key]} onChange={(v) => setRenameInclude((s) => ({ ...s, [r.key]: v }))} title={r.title} summary={`${r.fromCode ?? "（なし）"} → ${r.toCode}`} />
+              <ToggleRow key={r.key} checked={renameInclude[r.key]} onChange={(v) => toggle(setRenameInclude, r.key, r.codeGroup, v)} title={r.title} summary="この部品の社内品番を変えます（売り方はそのまま）。" note={r.codeGroup ? groupNote : undefined} />
             ))}
           </Section>
         )}
@@ -386,7 +422,7 @@ function FieldList({ item }: { item: UpdateItem }) {
   );
 }
 
-function ToggleRow({ checked, onChange, title, summary, warning }: { checked: boolean; onChange: (v: boolean) => void; title: string; summary: string; warning?: string }) {
+function ToggleRow({ checked, onChange, title, summary, warning, note }: { checked: boolean; onChange: (v: boolean) => void; title: string; summary: string; warning?: string; note?: string }) {
   return (
     <label className="flex items-start gap-2 rounded border border-[var(--color-line)] p-3">
       <input type="checkbox" className="mt-1" checked={checked} onChange={(e) => onChange(e.target.checked)} />
@@ -394,6 +430,7 @@ function ToggleRow({ checked, onChange, title, summary, warning }: { checked: bo
         <span className="font-medium">{title}</span>
         <span className="block wos-gloss">{summary}</span>
         {warning && <span className="block text-[var(--color-warn)]">⚠ {warning}</span>}
+        {note && <span className="block text-xs text-[var(--color-ink-mid)]">🔗 {note}</span>}
       </span>
     </label>
   );

@@ -55,6 +55,12 @@ export default function PartForm({
     (initial?.display_name ?? "") === (initial?.name ?? ""),
   );
 
+  // 社内品番は制御入力にする（エラーで戻ったときも入れた値が残る＝入れ替えの確認に使う）。
+  const [internalCode, setInternalCode] = useState<string>(initial?.internal_code ?? "");
+  // 入れ替えの提案は、入力欄がその番号のままのときだけ出す（書き換えたら引っ込める）。
+  const swap =
+    state?.swap && internalCode.trim() === state.swap.code ? state.swap : undefined;
+
   function onNameChange(v: string) {
     setName(v);
     if (displayFollows) setDisplayName(v);
@@ -127,12 +133,13 @@ export default function PartForm({
           <input
             id="internal_code"
             name="internal_code"
-            defaultValue={initial?.internal_code ?? ""}
+            value={internalCode}
+            onChange={(e) => setInternalCode(e.target.value)}
             className="wos-input"
             placeholder={isEdit ? "" : "空欄のままで自動採番（FF-SP-001）"}
           />
           <p className="mt-1 text-xs text-[var(--color-ink-light)]">
-            部品の「名札」です。空欄ならカテゴリ記号から「FF-SP-001」の形で自動採番。手入力も可（今ある部品と重複はできませんが、削除した部品の番号は使えます）。
+            部品の「名札」です。空欄ならカテゴリ記号から「FF-SP-001」の形で自動採番。手入力も可。削除した部品の番号は使えます。{isEdit ? "ほかの部品の番号を入れると、その部品と番号を入れ替えるか確認します。" : "今ある部品と同じ番号は使えません。"}
           </p>
         </div>
       </div>
@@ -299,7 +306,7 @@ export default function PartForm({
         <div className="border-t border-[var(--color-line)] pt-5">{children}</div>
       )}
 
-      {state?.error && (
+      {state?.error && !swap && (
         <p role="alert" className="wos-alert warn">
           {state.error}
         </p>
@@ -313,6 +320,39 @@ export default function PartForm({
           キャンセル
         </Link>
       </div>
+
+      {/* 社内品番の入れ替え確認（編集画面）。メインの保存ボタンより後ろに置く
+          （Enter キーの暗黙送信は最初の submit ボタンを押す＝入れ替えを勝手に実行しないため）。OK は swap=<相手ID>|<自分の今の番号> を付けて送り直す。 */}
+      {swap && (
+        <div role="alert" className="wos-alert warn space-y-2">
+          <p>
+            社内品番「{swap.code}」は「{swap.otherLabel}」で使われています。
+            「{swap.otherLabel}」と番号を入れ替えますか？
+          </p>
+          <p className="text-xs">
+            入れ替えると、この部品が「{swap.code}」、「{swap.otherLabel}」が「{swap.myCode}」になります。ほかの入力内容もあわせて保存します。
+          </p>
+          <div className="flex items-center gap-3">
+            <button
+              type="submit"
+              name="swap"
+              value={`${swap.otherId}|${swap.myCode}`}
+              disabled={pending}
+              className="wos-btn wos-btn-sm"
+            >
+              {pending ? "保存中…" : "入れ替えて保存"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setInternalCode(initial?.internal_code ?? "")}
+              disabled={pending}
+              className="wos-btn-ghost wos-btn-sm"
+            >
+              入れ替えない（番号を元に戻す）
+            </button>
+          </div>
+        </div>
+      )}
     </form>
   );
 }

@@ -5,7 +5,10 @@ import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import type { MovementType } from "@/lib/types";
 
-export type FormState = { error: string } | undefined;
+// swap: 入れた社内品番がほかの有効部品の番号だったとき（編集画面のみ）。フォームは「入れ替えますか？」を出し、
+//       OK なら swap=<相手の部品ID>|<自分の今の番号> を付けて送り直す（updatePartAndVariants → app_swap_part_codes）。
+export type SwapProposal = { otherId: string; otherLabel: string; code: string; myCode: string };
+export type FormState = { error: string; swap?: SwapProposal } | undefined;
 
 function pickString(formData: FormData, key: string): string | null {
   const v = formData.get(key);
@@ -316,6 +319,62 @@ export async function updatePart(
   redirect("/dashboard/parts-inventory");
 }
 
+// 編集画面で入れた社内品番が、ほかの有効部品の番号かを調べ、必要なら入れ替える。
+//   null を返したら保存を続けてよい。FormState を返したら（確認・エラー）そこで止める。
+async function maybeSwapInternalCode(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  userId: string,
+  partId: string,
+  rawCode: string | null,
+  swapToken: string | null,
+): Promise<FormState | null> {
+  const code = (rawCode ?? "").trim();
+  if (code === "") return null;
+  const { data: me } = await supabase
+    .from("parts_inventory")
+    .select("internal_code")
+    .eq("id", partId)
+    .eq("user_id", userId)
+    .maybeSingle();
+  const myCode = ((me?.internal_code as string | null) ?? "").trim();
+  if (code === myCode) return null;
+  const { data: other } = await supabase
+    .from("parts_inventory")
+    .select("id, name, display_name")
+    .eq("user_id", userId)
+    .eq("internal_code", code)
+    .is("deleted_at", null)
+    .neq("id", partId)
+    .limit(1)
+    .maybeSingle();
+  if (!other) return null; // 空き番号＝今までどおり applyInternalCode で付ける
+  const otherLabel = ((other.display_name as string | null) ?? "").trim() || (other.name as string);
+  if (myCode === "") {
+    return { error: `社内品番「${code}」は部品「${otherLabel}」で使われています。この部品には社内品番が無いため入れ替えできません（空き番号を入れてください）。` };
+  }
+  const expectedToken = `${other.id}|${myCode}`;
+  if (swapToken !== expectedToken) {
+    // 未確認、または確認後に相手・自分の番号が変わった → もう一度確認を出す。
+    return {
+      error: `社内品番「${code}」は部品「${otherLabel}」で使われています。`,
+      swap: { otherId: other.id as string, otherLabel, code, myCode },
+    };
+  }
+  const { error } = await supabase.rpc("app_swap_part_codes", {
+    p_part_id: partId,
+    p_other_id: other.id,
+    p_expected_code: myCode,
+    p_expected_other_code: code,
+  });
+  if (error) {
+    if (error.message.includes("STALE")) {
+      return { error: "確認中に社内品番が変わりました。画面を開き直してからもう一度お試しください。" };
+    }
+    return { error: `社内品番の入れ替えに失敗しました: ${error.message}` };
+  }
+  return null;
+}
+
 // 1カード（売り方＝バリアント）の希望状態。id があれば既存、無ければ新規。
 type DesiredCard = {
   id: string | null;
@@ -405,6 +464,12 @@ export async function updatePartAndVariants(
 
   // カテゴリは所有者検証を通してから保存（不正・消滅は未分類）。
   body.category_id = await resolveCategoryId(supabase, user.id, body.category_id);
+
+  // ①' 社内品番の入れ替え（2026-12-01）。入れた番号がほかの有効部品の番号なら、まず確認を返す（何も保存しない）。
+  //   確認 OK で送り直されたら（swap=相手ID|自分の今の番号）、2つの番号を RPC で1回で入れ替えてから保存を続ける。
+  //   入れ替え後は下の applyInternalCode が同じ番号を付け直すだけ（重複なし・カウンタは greatest で進まない）。
+  const swapErr = await maybeSwapInternalCode(supabase, user.id, id, body.internal_code, pickString(formData, "swap"));
+  if (swapErr) return swapErr;
 
   // ② 本体 update（社内品番は採番トリガと競合するため本体更新に含めず、下で別途適用）。
   const { internal_code: manualCode, ...bodyCols } = body;
